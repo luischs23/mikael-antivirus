@@ -3,8 +3,8 @@
 Antivirus para Windows con interfaz de escritorio (Python + PySide6) y página web oficial
 con panel de administración (Next.js + Firebase). Monorepo.
 
-> Estado: **Fase 3 completada**: detección por hash SHA-256, reglas YARA y heurística;
-> escaneo rápido, completo y personalizado con exclusiones y progreso; CLI.
+> Estado: **Fase 4 completada**: detección por hash SHA-256, reglas YARA y heurística;
+> escaneo rápido, completo y personalizado con exclusiones y progreso; cuarentena cifrada; CLI.
 
 ## Estructura
 
@@ -120,6 +120,35 @@ hasta 64 MB (`[detection] content_limit_mb`). Los más grandes pasan por hash y 
 heurística de nombre, ubicación y cabeceras.
 
 Puedes desactivar motores o ajustar el umbral en `config/settings.toml` (`[yara]`, `[heuristics]`).
+
+### Cuarentena
+
+```powershell
+python main.py scan C:\ruta --quarantine        # aísla automáticamente lo MALICIOSO
+python main.py quick-scan -q                    # igual, en el escaneo rápido
+python main.py quarantine add archivo.exe       # aislar a mano (p. ej. un SOSPECHOSO)
+python main.py quarantine list                  # ver qué hay (Id corto de 8 caracteres)
+python main.py quarantine verify d503f8d4       # comprobar que está íntegro
+python main.py quarantine restore d503f8d4      # devolverlo a su ruta original
+python main.py quarantine restore d503f8d4 --to C:\otra\carpeta
+python main.py quarantine delete d503f8d4       # borrarlo para siempre (pide confirmación)
+```
+
+Cómo funciona:
+
+1. El archivo se **cifra con AES-256-GCM** en `desktop/data/quarantine/<id>.mkq`. Cifrado, no
+   se puede ejecutar y otros antivirus no lo vuelven a detectar. GCM detecta cualquier
+   manipulación: un `.mkq` alterado no se restaura.
+2. Los metadatos (ruta original, hash, amenaza, fecha) se guardan en SQLite.
+3. Solo entonces se borra el original. **Si algo falla, se deshace todo y el original queda
+   intacto**. Por ejemplo, si el archivo está en ejecución, Windows no deja borrarlo; ciérralo y repite.
+
+Solo se aíslan automáticamente las amenazas **maliciosas**. Las **sospechosas** (heurística)
+pueden ser falsos positivos: revísalas y usa `quarantine add` si quieres aislarlas.
+
+La clave AES está en `desktop/data/quarantine.key`, protegida con **DPAPI de Windows**: solo
+tu cuenta de usuario en este equipo puede usarla. **Si la borras, no podrás restaurar** lo que
+haya en cuarentena (sí eliminarlo).
 
 ### Exclusiones (`config/settings.toml`)
 

@@ -23,6 +23,8 @@ def test_default_settings_load() -> None:
     assert s.heuristics_enabled is True
     assert s.heuristics_threshold == 60
     assert s.content_limit == 64 * 1024 * 1024
+    assert s.quarantine_dir == DESKTOP_DIR / "data" / "quarantine"
+    assert s.quarantine_key_file == DESKTOP_DIR / "data" / "quarantine.key"
 
 
 def test_default_exclusions_block_system_files() -> None:

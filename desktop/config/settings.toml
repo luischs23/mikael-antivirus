@@ -40,6 +40,13 @@ threshold = 60
 # hasta este tamaño (MiB). Los más grandes pasan por hash + heurística de cabecera.
 content_limit_mb = 64
 
+[quarantine]
+# Carpeta donde se guardan los archivos cifrados (.mkq). Se excluye de los escaneos.
+dir = "data/quarantine"
+# Clave AES-256 de esta instalación (protegida con DPAPI de Windows).
+# Si se pierde, los archivos en cuarentena no se podrán restaurar.
+key_file = "data/quarantine.key"
+
 [exclusions]
 # Carpetas o archivos que nunca se escanean. Admite variables: '%USERPROFILE%\Videos'
 paths = []

@@ -40,6 +40,12 @@ from engine.detection import DetectionEngine, Verdict
 from engine.exclusions import ExclusionRules
 from engine.hash_analyzer import FileAccessError, sha256_file
 from engine.heuristics import HeuristicEngine
+from engine.quarantine import (
+    QuarantineEntry,
+    QuarantineError,
+    QuarantineManager,
+    RestoreConflictError,
+)
 from engine.scan_targets import (
     ScanTarget,
     ScanType,
@@ -71,6 +77,8 @@ app = typer.Typer(
 )
 signatures_app = typer.Typer(help="Gestionar la base de firmas SHA-256.", no_args_is_help=True)
 app.add_typer(signatures_app, name="signatures")
+quarantine_app = typer.Typer(help="Gestionar la cuarentena.", no_args_is_help=True)
+app.add_typer(quarantine_app, name="quarantine")
 
 console = Console()
 err_console = Console(stderr=True)
@@ -158,6 +166,10 @@ ExcludeOpt = Annotated[
         "-x",
         help="Ruta o patrón a excluir (repetible): -x '*.iso' -x C:\\Juegos",
     ),
+]
+QuarantineOpt = Annotated[
+    bool,
+    typer.Option("--quarantine", "-q", help="Aislar automáticamente las amenazas MALICIOSAS."),
 ]
 NoEstimateOpt = Annotated[
     bool,
@@ -284,14 +296,64 @@ def _run_in_thread(
     return result[0]
 
 
+@dataclass(frozen=True, slots=True)
+class ScanCliOptions:
+    """Opciones comunes de los tres comandos de escaneo."""
+
+    json_output: bool = False
+    show_issues: bool = False
+    exclude: tuple[str, ...] = ()
+    no_estimate: bool = False
+    quarantine: bool = False
+
+
+def _open_quarantine(settings: Settings, conn: sqlite3.Connection) -> QuarantineManager:
+    try:
+        return QuarantineManager.open(
+            conn, settings.quarantine_dir, settings.quarantine_key_file, settings.chunk_size
+        )
+    except QuarantineError as exc:
+        err_console.print(f"[red]Error de cuarentena:[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+
+
+def _quarantine_threats(
+    manager: QuarantineManager, report: ScanReport
+) -> tuple[list[QuarantineEntry], list[tuple[str, str]]]:
+    """Aísla las amenazas MALICIOSAS. Las sospechosas se dejan para revisión manual."""
+    done: list[QuarantineEntry] = []
+    failed: list[tuple[str, str]] = []
+    for threat in report.threats:
+        if threat.verdict is not Verdict.MALICIOUS:
+            continue
+        try:
+            done.append(manager.quarantine_result(threat))
+        except QuarantineError as exc:
+            failed.append((threat.path, str(exc)))
+    return done, failed
+
+
+def _print_quarantine_outcome(
+    done: list[QuarantineEntry], failed: list[tuple[str, str]], suspicious_left: int
+) -> None:
+    for entry in done:
+        console.print(
+            f"[green]✔ En cuarentena[/green] [bold]{entry.short_id}[/bold]  {entry.original_path}"
+        )
+    for path, error in failed:
+        console.print(f"[red]✘ No se pudo aislar[/red] {path}: {error}")
+    if suspicious_left:
+        console.print(
+            f"[yellow]{suspicious_left} archivo(s) sospechoso(s) no se aislaron "
+            "automáticamente.[/yellow] Revísalos y usa: python main.py quarantine add RUTA"
+        )
+
+
 def _run_scan(
     ctx: typer.Context,
     targets: list[ScanTarget],
     scan_type: ScanType,
-    json_output: bool,
-    show_issues: bool,
-    exclude: list[str] | None,
-    no_estimate: bool,
+    opts: ScanCliOptions,
 ) -> None:
     app_ctx = _ctx(ctx)
     settings = app_ctx.settings
@@ -299,21 +361,26 @@ def _run_scan(
         err_console.print("[yellow]No hay carpetas que escanear en este equipo.[/yellow]")
         raise typer.Exit(EXIT_ERROR)
 
-    extra_paths, extra_patterns = _split_excludes(exclude or [])
+    extra_paths, extra_patterns = _split_excludes(list(opts.exclude))
     exclusions = ExclusionRules.build(
-        # Las reglas YARA contienen los textos que buscan: se excluyen para que el
-        # antivirus no se detecte a sí mismo.
-        paths=[*settings.exclude_paths, *extra_paths, str(settings.yara_rules_dir)],
+        # Se excluyen las carpetas propias del antivirus: las reglas YARA contienen los
+        # textos que buscan (se detectarían a sí mismas) y la cuarentena ya está aislada.
+        paths=[
+            *settings.exclude_paths,
+            *extra_paths,
+            str(settings.yara_rules_dir),
+            str(settings.quarantine_dir),
+        ],
         patterns=[*settings.exclude_patterns, *extra_patterns],
     )
-    show_progress = not json_output
+    show_progress = not opts.json_output
     options = ScanOptions(
         max_file_size=(
             settings.quick_max_file_size if scan_type is ScanType.QUICK else settings.max_file_size
         ),
         follow_symlinks=settings.follow_symlinks,
         exclusions=exclusions,
-        estimate_total=settings.estimate_total and not no_estimate and show_progress,
+        estimate_total=settings.estimate_total and not opts.no_estimate and show_progress,
         progress_interval=PROGRESS_INTERVAL,
     )
 
@@ -321,16 +388,22 @@ def _run_scan(
     # mientras dura el escaneo solo ese hilo la usa.
     conn = app_ctx.open_db(check_same_thread=False)
     try:
+        manager = _open_quarantine(settings, conn) if opts.quarantine else None
         engine = build_detection_engine(settings, SignatureStore(conn))
         scanner = Scanner(engine, options)
 
         if not show_progress:
             report = scanner.scan(targets, scan_type=scan_type)
-            console.print_json(json.dumps(_report_to_dict(report), ensure_ascii=False))
+            data = _report_to_dict(report)
+            if manager is not None:
+                done, failed = _quarantine_threats(manager, report)
+                data["quarantined"] = [
+                    {"id": e.id, "path": e.original_path, "threat": e.threat_name} for e in done
+                ]
+                data["quarantine_errors"] = [{"path": p, "error": e} for p, e in failed]
+            console.print_json(json.dumps(data, ensure_ascii=False))
         else:
-            console.print(
-                f"[bold]Escaneo {scan_type.value}[/bold] de {len(targets)} ubicación(es):"
-            )
+            console.print(f"[bold]Escaneo {scan_type.value}[/bold] ({len(targets)} ubicaciones):")
             for t in targets:
                 depth = "" if t.max_depth is None else f" [dim](profundidad {t.max_depth})[/dim]"
                 console.print(f"  • {t.path}{depth}")
@@ -366,7 +439,11 @@ def _run_scan(
                     )
 
                 report = _run_in_thread(scanner, targets, scan_type, on_progress)
-            _print_report(report, show_issues)
+            _print_report(report, opts.show_issues)
+            if manager is not None and report.threats:
+                done, failed = _quarantine_threats(manager, report)
+                suspicious = sum(1 for t in report.threats if t.verdict is Verdict.SUSPICIOUS)
+                _print_quarantine_outcome(done, failed, suspicious)
     finally:
         conn.close()
 
@@ -385,17 +462,11 @@ def scan(
     show_issues: IssuesOpt = False,
     exclude: ExcludeOpt = None,
     no_estimate: NoEstimateOpt = False,
+    quarantine: QuarantineOpt = False,
 ) -> None:
     """Escaneo personalizado de uno o varios archivos o carpetas."""
-    _run_scan(
-        ctx,
-        custom_scan_targets(paths),
-        ScanType.CUSTOM,
-        json_output,
-        show_issues,
-        exclude,
-        no_estimate,
-    )
+    opts = ScanCliOptions(json_output, show_issues, tuple(exclude or ()), no_estimate, quarantine)
+    _run_scan(ctx, custom_scan_targets(paths), ScanType.CUSTOM, opts)
 
 
 @app.command("quick-scan")
@@ -405,11 +476,11 @@ def quick_scan(
     show_issues: IssuesOpt = False,
     exclude: ExcludeOpt = None,
     no_estimate: NoEstimateOpt = False,
+    quarantine: QuarantineOpt = False,
 ) -> None:
     """Escaneo rápido: descargas, escritorio, temporales, AppData e inicio."""
-    _run_scan(
-        ctx, quick_scan_targets(), ScanType.QUICK, json_output, show_issues, exclude, no_estimate
-    )
+    opts = ScanCliOptions(json_output, show_issues, tuple(exclude or ()), no_estimate, quarantine)
+    _run_scan(ctx, quick_scan_targets(), ScanType.QUICK, opts)
 
 
 @app.command("full-scan")
@@ -419,10 +490,160 @@ def full_scan(
     show_issues: IssuesOpt = False,
     exclude: ExcludeOpt = None,
     no_estimate: NoEstimateOpt = False,
+    quarantine: QuarantineOpt = False,
 ) -> None:
     """Escaneo completo de todas las unidades fijas (puede tardar mucho)."""
-    targets = full_scan_targets(_ctx(ctx).settings.include_removable)
-    _run_scan(ctx, targets, ScanType.FULL, json_output, show_issues, exclude, no_estimate)
+    opts = ScanCliOptions(json_output, show_issues, tuple(exclude or ()), no_estimate, quarantine)
+    _run_scan(ctx, full_scan_targets(_ctx(ctx).settings.include_removable), ScanType.FULL, opts)
+
+
+# --------------------------------------------------------------------------- cuarentena
+
+
+def _quarantine_cmd_manager(ctx: typer.Context) -> tuple[QuarantineManager, sqlite3.Connection]:
+    app_ctx = _ctx(ctx)
+    conn = app_ctx.open_db()
+    try:
+        return _open_quarantine(app_ctx.settings, conn), conn
+    except typer.Exit:
+        conn.close()
+        raise
+
+
+def _fail(exc: QuarantineError) -> typer.Exit:
+    err_console.print(f"[red]Error:[/red] {exc}")
+    return typer.Exit(EXIT_ERROR)
+
+
+IdArg = Annotated[str, typer.Argument(help="Id o prefijo del id (mínimo 4 caracteres).")]
+
+
+@quarantine_app.command("list")
+def quarantine_list(
+    ctx: typer.Context,
+    json_output: JsonOpt = False,
+) -> None:
+    """Lista los archivos en cuarentena."""
+    manager, conn = _quarantine_cmd_manager(ctx)
+    try:
+        entries = manager.list_entries()
+    finally:
+        conn.close()
+    if json_output:
+        console.print_json(
+            json.dumps(
+                [
+                    {
+                        "id": e.id,
+                        "original_path": e.original_path,
+                        "threat_name": e.threat_name,
+                        "verdict": e.verdict,
+                        "sha256": e.sha256,
+                        "size": e.size,
+                        "quarantined_at": e.quarantined_at.isoformat(),
+                    }
+                    for e in entries
+                ],
+                ensure_ascii=False,
+            )
+        )
+        return
+    if not entries:
+        console.print("La cuarentena está vacía.")
+        return
+    table = Table(title=f"Cuarentena ({len(entries)})")
+    table.add_column("Id", style="bold")
+    table.add_column("Fecha")
+    table.add_column("Amenaza", style="red")
+    table.add_column("Tamaño", justify="right")
+    table.add_column("Ruta original", overflow="fold")
+    for e in entries:
+        local = e.quarantined_at.astimezone().strftime("%Y-%m-%d %H:%M")
+        table.add_row(e.short_id, local, e.threat_name, _format_bytes(e.size), e.original_path)
+    console.print(table)
+
+
+@quarantine_app.command("add")
+def quarantine_add(
+    ctx: typer.Context,
+    file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="Archivo a aislar.")],
+    name: Annotated[
+        str, typer.Option("--name", "-n", help="Nombre de la amenaza.")
+    ] = "Manual.UserQuarantine",
+) -> None:
+    """Pone un archivo en cuarentena manualmente (p. ej. uno marcado como sospechoso)."""
+    manager, conn = _quarantine_cmd_manager(ctx)
+    try:
+        entry = manager.quarantine_file(file, threat_name=name, verdict="manual")
+    except QuarantineError as exc:
+        raise _fail(exc) from exc
+    finally:
+        conn.close()
+    console.print(f"[green]✔ En cuarentena[/green] [bold]{entry.short_id}[/bold]  {file}")
+
+
+@quarantine_app.command("restore")
+def quarantine_restore(
+    ctx: typer.Context,
+    entry_id: IdArg,
+    to: Annotated[
+        Path | None, typer.Option("--to", help="Restaurar en otra ruta o carpeta.")
+    ] = None,
+    overwrite: Annotated[
+        bool, typer.Option("--overwrite", help="Reemplazar si el destino ya existe.")
+    ] = False,
+) -> None:
+    """Restaura un archivo a su ubicación original (o a --to).
+
+    Ojo: si sigue siendo detectado, el próximo escaneo lo volverá a marcar.
+    """
+    manager, conn = _quarantine_cmd_manager(ctx)
+    try:
+        path = manager.restore(entry_id, destination=to, overwrite=overwrite)
+    except RestoreConflictError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}. Usa --overwrite o --to OTRA_RUTA.")
+        raise typer.Exit(EXIT_ERROR) from exc
+    except QuarantineError as exc:
+        raise _fail(exc) from exc
+    finally:
+        conn.close()
+    console.print(f"[green]✔ Restaurado[/green] {path}")
+
+
+@quarantine_app.command("delete")
+def quarantine_delete(
+    ctx: typer.Context,
+    entry_id: IdArg,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="No pedir confirmación.")] = False,
+) -> None:
+    """Elimina DEFINITIVAMENTE un archivo de la cuarentena."""
+    manager, conn = _quarantine_cmd_manager(ctx)
+    try:
+        entry = manager.get(entry_id)
+        if not yes and not typer.confirm(
+            f"¿Eliminar definitivamente {entry.original_path} ({entry.threat_name})?"
+        ):
+            console.print("Cancelado.")
+            return
+        manager.delete(entry.id)
+    except QuarantineError as exc:
+        raise _fail(exc) from exc
+    finally:
+        conn.close()
+    console.print(f"[green]✔ Eliminado[/green] {entry.short_id}")
+
+
+@quarantine_app.command("verify")
+def quarantine_verify(ctx: typer.Context, entry_id: IdArg) -> None:
+    """Comprueba que un archivo en cuarentena está íntegro y se puede restaurar."""
+    manager, conn = _quarantine_cmd_manager(ctx)
+    try:
+        entry = manager.verify(entry_id)
+    except QuarantineError as exc:
+        raise _fail(exc) from exc
+    finally:
+        conn.close()
+    console.print(f"[green]✔ Íntegro[/green] {entry.short_id}  SHA-256 {entry.sha256}")
 
 
 # --------------------------------------------------------------------------- hash

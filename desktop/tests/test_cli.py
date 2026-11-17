@@ -197,3 +197,121 @@ def test_build_detection_engine_reports_broken_rules(tmp_path: Path) -> None:
     finally:
         conn.close()
     assert isinstance(engine, DetectionEngine)
+
+
+# ------------------------------------------------------------------ Fase 4: cuarentena
+
+
+@pytest.fixture
+def q_config(tmp_path: Path) -> list[str]:
+    """Config aislada: base de datos, cuarentena y clave dentro de tmp_path."""
+    config = tmp_path / "settings.toml"
+    vault = (tmp_path / "vault").as_posix()
+    key = (tmp_path / "q.key").as_posix()
+    config.write_text(f'[quarantine]\ndir = "{vault}"\nkey_file = "{key}"\n', encoding="utf-8")
+    return ["--config", str(config), "--db", str(tmp_path / "test.db")]
+
+
+def test_scan_with_quarantine_isolates_malicious_only(tmp_path: Path, q_config: list[str]) -> None:
+    folder = tmp_path / "descargas"
+    folder.mkdir()
+    malo = folder / "malo.bin"
+    malo.write_bytes(FAKE_MALWARE_BYTES)
+    sospechoso = folder / "cv.pdf.exe"  # heurística: SOSPECHOSO
+    sospechoso.write_bytes(b"x")
+    _add_fake_signature(q_config)
+
+    result = runner.invoke(app, [*q_config, "scan", "--json", "--quarantine", str(folder)])
+    assert result.exit_code == EXIT_THREATS, result.output
+    data = json.loads(result.output)
+    assert [q["path"] for q in data["quarantined"]] == [str(malo)]
+    assert data["quarantine_errors"] == []
+    assert not malo.exists()
+    assert sospechoso.exists()  # los sospechosos no se aíslan solos
+
+
+def test_scan_quarantine_text_output(tmp_path: Path, q_config: list[str]) -> None:
+    f = tmp_path / "malo.bin"
+    f.write_bytes(FAKE_MALWARE_BYTES)
+    _add_fake_signature(q_config)
+    result = runner.invoke(app, [*q_config, "scan", "-q", str(f)])
+    assert result.exit_code == EXIT_THREATS, result.output
+    assert "En cuarentena" in result.output
+    assert not f.exists()
+
+
+def test_quarantine_cli_full_cycle(tmp_path: Path, q_config: list[str]) -> None:
+    f = tmp_path / "sospechoso.exe"
+    f.write_bytes(b"contenido")
+
+    added = runner.invoke(app, [*q_config, "quarantine", "add", str(f), "--name", "Test.Manual"])
+    assert added.exit_code == 0, added.output
+    assert not f.exists()
+
+    listed = runner.invoke(app, [*q_config, "quarantine", "list", "--json"])
+    [entry] = json.loads(listed.output)
+    assert entry["threat_name"] == "Test.Manual"
+    assert entry["verdict"] == "manual"
+    short = entry["id"][:8]
+
+    assert runner.invoke(app, [*q_config, "quarantine", "list"]).exit_code == 0
+    verified = runner.invoke(app, [*q_config, "quarantine", "verify", short])
+    assert verified.exit_code == 0, verified.output
+
+    restored = runner.invoke(app, [*q_config, "quarantine", "restore", short])
+    assert restored.exit_code == 0, restored.output
+    assert f.read_bytes() == b"contenido"
+
+    empty = runner.invoke(app, [*q_config, "quarantine", "list"])
+    assert "vacía" in empty.output
+
+
+def test_quarantine_cli_restore_conflict(tmp_path: Path, q_config: list[str]) -> None:
+    f = tmp_path / "a.exe"
+    f.write_bytes(b"1")
+    runner.invoke(app, [*q_config, "quarantine", "add", str(f)])
+    f.write_bytes(b"nuevo")
+    [entry] = json.loads(runner.invoke(app, [*q_config, "quarantine", "list", "--json"]).output)
+
+    conflict = runner.invoke(app, [*q_config, "quarantine", "restore", entry["id"]])
+    assert conflict.exit_code == 2
+    assert "--overwrite" in conflict.output
+
+    other = runner.invoke(
+        app, [*q_config, "quarantine", "restore", entry["id"], "--to", str(tmp_path / "b.exe")]
+    )
+    assert other.exit_code == 0, other.output
+    assert (tmp_path / "b.exe").read_bytes() == b"1"
+
+
+def test_quarantine_cli_delete_asks_confirmation(tmp_path: Path, q_config: list[str]) -> None:
+    f = tmp_path / "a.exe"
+    f.write_bytes(b"1")
+    runner.invoke(app, [*q_config, "quarantine", "add", str(f)])
+    [entry] = json.loads(runner.invoke(app, [*q_config, "quarantine", "list", "--json"]).output)
+
+    declined = runner.invoke(app, [*q_config, "quarantine", "delete", entry["id"]], input="n\n")
+    assert "Cancelado" in declined.output
+    assert (
+        len(json.loads(runner.invoke(app, [*q_config, "quarantine", "list", "--json"]).output)) == 1
+    )
+
+    deleted = runner.invoke(app, [*q_config, "quarantine", "delete", entry["id"], "--yes"])
+    assert deleted.exit_code == 0, deleted.output
+    assert json.loads(runner.invoke(app, [*q_config, "quarantine", "list", "--json"]).output) == []
+
+
+def test_quarantine_cli_unknown_id(q_config: list[str]) -> None:
+    for command in (["restore", "abcd1234"], ["delete", "abcd1234", "-y"], ["verify", "abcd"]):
+        result = runner.invoke(app, [*q_config, "quarantine", *command])
+        assert result.exit_code == 2, command
+
+
+def test_quarantine_folder_is_never_scanned(tmp_path: Path, q_config: list[str]) -> None:
+    f = tmp_path / "a.exe"
+    f.write_bytes(b"1")
+    runner.invoke(app, [*q_config, "quarantine", "add", str(f)])
+    result = runner.invoke(app, [*q_config, "scan", "--json", str(tmp_path / "vault")])
+    data = json.loads(result.output)
+    assert data["files_scanned"] == 0
+    assert data["excluded_count"] == 1

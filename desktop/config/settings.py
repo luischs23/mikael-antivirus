@@ -35,6 +35,8 @@ class Settings:
     heuristics_enabled: bool
     heuristics_threshold: int
     content_limit: int
+    quarantine_dir: Path
+    quarantine_key_file: Path
     log_level: str
 
 
@@ -70,6 +72,7 @@ def load_settings(path: Path | None = None) -> Settings:
     yara_cfg = raw.get("yara", {})
     heuristics_cfg = raw.get("heuristics", {})
     detection_cfg = raw.get("detection", {})
+    quarantine_cfg = raw.get("quarantine", {})
     logging_cfg = raw.get("logging", {})
 
     db_path = _resolve(database.get("path", "data/mikael.db"))
@@ -110,5 +113,7 @@ def load_settings(path: Path | None = None) -> Settings:
         heuristics_enabled=bool(heuristics_cfg.get("enabled", True)),
         heuristics_threshold=threshold,
         content_limit=content_mb * _MIB,
+        quarantine_dir=_resolve(quarantine_cfg.get("dir", "data/quarantine")),
+        quarantine_key_file=_resolve(quarantine_cfg.get("key_file", "data/quarantine.key")),
         log_level=str(logging_cfg.get("level", "WARNING")).upper(),
     )

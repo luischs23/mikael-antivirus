@@ -6,6 +6,7 @@ Uso (desde la carpeta desktop/):
     python main.py scan RUTA [RUTA ...]       # personalizado
     python main.py hash ARCHIVO
     python main.py signatures count | add | import
+    python main.py gui                        # interfaz gráfica
 
 Códigos de salida de los escaneos: 0 = limpio, 1 = amenazas, 2 = error de uso,
 130 = cancelado con Ctrl+C.
@@ -35,11 +36,11 @@ from rich.progress import (
 from rich.table import Table
 
 from config.settings import Settings, SettingsError, load_settings
+from core import factory
 from database.db import DatabaseError, connect
 from engine.detection import DetectionEngine, Verdict
-from engine.exclusions import ExclusionRules
 from engine.hash_analyzer import FileAccessError, sha256_file
-from engine.heuristics import HeuristicEngine
+from engine.history import History, ThreatOrigin
 from engine.quarantine import (
     QuarantineEntry,
     QuarantineError,
@@ -53,17 +54,15 @@ from engine.scan_targets import (
     full_scan_targets,
     quick_scan_targets,
 )
-from engine.scanner import Scanner, ScanOptions, ScanPhase, ScanProgress, ScanReport
+from engine.scanner import Scanner, ScanPhase, ScanProgress, ScanReport
 from engine.signatures import InvalidSignatureError, Signature, SignatureStore
-from engine.yara_engine import YaraEngine, YaraUnavailableError
 from protection.handler import (
-    ResponsePolicy,
     ThreatAction,
     ThreatEvent,
     ThreatHandler,
     ThreatSource,
 )
-from protection.realtime import RealtimeConfig, RealtimeProtection, expand_watch_paths
+from protection.realtime import RealtimeProtection
 
 EXIT_CLEAN = 0
 EXIT_THREATS = 1
@@ -137,30 +136,11 @@ def main(
 
 
 def build_detection_engine(settings: Settings, signatures: SignatureStore) -> DetectionEngine:
-    """Crea el motor con los módulos activados en la configuración."""
-    yara_engine: YaraEngine | None = None
-    if settings.yara_enabled:
-        try:
-            yara_engine = YaraEngine.from_directory(
-                settings.yara_rules_dir, timeout=settings.yara_timeout
-            )
-        except YaraUnavailableError as exc:
-            err_console.print(f"[yellow]YARA desactivado:[/yellow] {exc}")
-        else:
-            for name, error in yara_engine.report.failed.items():
-                err_console.print(f"[yellow]Regla YARA '{name}' ignorada:[/yellow] {error}")
-    heuristics = (
-        HeuristicEngine(threshold=settings.heuristics_threshold)
-        if settings.heuristics_enabled
-        else None
-    )
-    return DetectionEngine(
-        signatures,
-        yara=yara_engine,
-        heuristics=heuristics,
-        chunk_size=settings.chunk_size,
-        content_limit=settings.content_limit,
-    )
+    """Crea el motor (ver core.factory) mostrando los avisos en la consola."""
+    engine, warnings = factory.build_detection_engine(settings, signatures)
+    for warning in warnings:
+        err_console.print(f"[yellow]Aviso:[/yellow] {warning}")
+    return engine
 
 
 JsonOpt = Annotated[bool, typer.Option("--json", help="Salida en JSON (útil para scripts).")]
@@ -183,16 +163,6 @@ NoEstimateOpt = Annotated[
     bool,
     typer.Option("--no-estimate", help="No contar archivos antes (empieza antes, sin %)."),
 ]
-
-
-def _split_excludes(values: list[str]) -> tuple[list[str], list[str]]:
-    """Separa ``--exclude`` en rutas existentes y patrones."""
-    paths: list[str] = []
-    patterns: list[str] = []
-    for value in values:
-        has_wildcard = any(ch in value for ch in "*?[")
-        (patterns if has_wildcard or not Path(value).exists() else paths).append(value)
-    return paths, patterns
 
 
 def _report_to_dict(report: ScanReport) -> dict[str, Any]:
@@ -357,6 +327,14 @@ def _print_quarantine_outcome(
         )
 
 
+def _record_history(
+    conn: sqlite3.Connection, report: ScanReport, quarantined: list[QuarantineEntry]
+) -> int:
+    """Guarda el escaneo en el historial (lo verá la GUI)."""
+    actions = {e.original_path: "quarantined" for e in quarantined}
+    return History(conn).record_scan(report, actions)
+
+
 def _run_scan(
     ctx: typer.Context,
     targets: list[ScanTarget],
@@ -369,26 +347,14 @@ def _run_scan(
         err_console.print("[yellow]No hay carpetas que escanear en este equipo.[/yellow]")
         raise typer.Exit(EXIT_ERROR)
 
-    extra_paths, extra_patterns = _split_excludes(list(opts.exclude))
-    exclusions = ExclusionRules.build(
-        # Se excluyen las carpetas propias del antivirus: las reglas YARA contienen los
-        # textos que buscan (se detectarían a sí mismas) y la cuarentena ya está aislada.
-        paths=[
-            *settings.exclude_paths,
-            *extra_paths,
-            str(settings.yara_rules_dir),
-            str(settings.quarantine_dir),
-        ],
-        patterns=[*settings.exclude_patterns, *extra_patterns],
-    )
+    extra_paths, extra_patterns = factory.split_exclusions(opts.exclude)
+    exclusions = factory.build_exclusions(settings, extra_paths, extra_patterns)
     show_progress = not opts.json_output
-    options = ScanOptions(
-        max_file_size=(
-            settings.quick_max_file_size if scan_type is ScanType.QUICK else settings.max_file_size
-        ),
-        follow_symlinks=settings.follow_symlinks,
-        exclusions=exclusions,
-        estimate_total=settings.estimate_total and not opts.no_estimate and show_progress,
+    options = factory.build_scan_options(
+        settings,
+        scan_type,
+        exclusions,
+        estimate_total=not opts.no_estimate and show_progress,
         progress_interval=PROGRESS_INTERVAL,
     )
 
@@ -403,8 +369,9 @@ def _run_scan(
         if not show_progress:
             report = scanner.scan(targets, scan_type=scan_type)
             data = _report_to_dict(report)
+            done, failed = _quarantine_threats(manager, report) if manager is not None else ([], [])
+            data["history_id"] = _record_history(conn, report, done)
             if manager is not None:
-                done, failed = _quarantine_threats(manager, report)
                 data["quarantined"] = [
                     {"id": e.id, "path": e.original_path, "threat": e.threat_name} for e in done
                 ]
@@ -448,10 +415,12 @@ def _run_scan(
 
                 report = _run_in_thread(scanner, targets, scan_type, on_progress)
             _print_report(report, opts.show_issues)
+            done, failed = [], []
             if manager is not None and report.threats:
                 done, failed = _quarantine_threats(manager, report)
                 suspicious = sum(1 for t in report.threats if t.verdict is Verdict.SUSPICIOUS)
                 _print_quarantine_outcome(done, failed, suspicious)
+            _record_history(conn, report, done)
     finally:
         conn.close()
 
@@ -664,6 +633,12 @@ _ACTION_LABELS = {
 }
 
 
+_ORIGIN = {
+    ThreatSource.FILE: ThreatOrigin.REALTIME_FILE,
+    ThreatSource.PROCESS: ThreatOrigin.REALTIME_PROCESS,
+}
+
+
 def _print_event(event: ThreatEvent) -> None:
     color = "red" if event.verdict is Verdict.MALICIOUS else "yellow"
     when = event.timestamp.astimezone().strftime("%H:%M:%S")
@@ -680,16 +655,6 @@ def _print_event(event: ThreatEvent) -> None:
         console.print(f"         Id de cuarentena: [bold]{event.quarantine_id[:8]}[/bold]")
     if event.error:
         console.print(f"         [red]{event.error}[/red]")
-
-
-def _own_paths(settings: Settings) -> list[str]:
-    """Carpetas del propio antivirus que nunca se analizan."""
-    return [
-        str(settings.yara_rules_dir),
-        str(settings.quarantine_dir),
-        # La base de datos y sus archivos -wal/-shm cambian constantemente.
-        str(settings.db_path.parent),
-    ]
 
 
 @app.command()
@@ -715,24 +680,10 @@ def realtime(
         err_console.print("[red]Error:[/red] no hay nada que vigilar.")
         raise typer.Exit(EXIT_ERROR)
 
-    exclusions = ExclusionRules.build(
-        paths=[*settings.exclude_paths, *_own_paths(settings)],
-        patterns=[*settings.exclude_patterns, *settings.realtime_ignore_patterns],
+    config = factory.build_realtime_config(
+        settings, watch_files=not no_files, watch_processes=not no_processes
     )
-    config = RealtimeConfig(
-        watch_paths=tuple(expand_watch_paths(settings.realtime_watch)),
-        watch_files=not no_files,
-        watch_processes=watch_processes,
-        settle_seconds=settings.realtime_settle_seconds,
-        process_interval=settings.realtime_process_interval,
-        scan_running_on_start=settings.realtime_scan_running_on_start,
-        max_file_size=settings.max_file_size,
-        exclusions=exclusions,
-    )
-    policy = ResponsePolicy(
-        quarantine_malicious=settings.realtime_quarantine_malicious and not report_only,
-        terminate_malicious_processes=settings.realtime_terminate_malicious and not report_only,
-    )
+    policy = factory.build_response_policy(settings, report_only)
 
     # Una sola conexión compartida por los hilos de los monitores; el ThreatHandler
     # la protege con un candado para que nunca se use desde dos hilos a la vez.
@@ -742,9 +693,20 @@ def realtime(
         manager = _open_quarantine(settings, conn) if policy.quarantine_malicious else None
         engine = build_detection_engine(settings, SignatureStore(conn))
 
+        history_conn = app_ctx.open_db(check_same_thread=False)
+        history_lock = threading.Lock()
+
         def on_event(event: ThreatEvent) -> None:
             events.append(event)
             _print_event(event)
+            # Los dos monitores pueden avisar a la vez desde hilos distintos.
+            with history_lock:
+                History(history_conn).record_threat(
+                    event.result,
+                    _ORIGIN[event.source],
+                    action=",".join(a.value for a in event.actions),
+                    detected_at=event.timestamp,
+                )
 
         handler = ThreatHandler(engine, manager, policy, on_event)
         protection = RealtimeProtection(handler, config)
@@ -771,6 +733,7 @@ def realtime(
             pass
         finally:
             protection.stop()
+            history_conn.close()
     finally:
         conn.close()
 
@@ -778,6 +741,24 @@ def realtime(
         f"\n[bold]Protección detenida.[/bold] Archivos analizados: {handler.files_scanned}  "
         f"(caché: {handler.cache_hits})  amenazas: {len(events)}"
     )
+
+
+# --------------------------------------------------------------------------- interfaz
+
+
+@app.command()
+def gui(
+    ctx: typer.Context,
+    minimized: Annotated[
+        bool, typer.Option("--minimized", help="Arrancar oculto en la bandeja del sistema.")
+    ] = False,
+) -> None:
+    """Abre la interfaz gráfica."""
+    # Import diferido: los comandos de consola no necesitan cargar Qt (~200 MB).
+    from gui.app import run
+
+    argv = ["mikael-antivirus", "--minimized"] if minimized else ["mikael-antivirus"]
+    raise typer.Exit(run(_ctx(ctx).settings, argv))
 
 
 # --------------------------------------------------------------------------- hash

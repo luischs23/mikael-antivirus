@@ -1,0 +1,210 @@
+"""Configuración: preferencias del usuario (se guardan en SQLite)."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QListWidget,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from database.preferences import Preferences
+from gui.services import APP_NAME, APP_VERSION, AppServices
+from gui.widgets import common
+from gui.widgets.common import button_row, make_button, muted, page_header
+
+THEME_CHOICES = (("system", "Igual que Windows"), ("dark", "Oscuro"), ("light", "Claro"))
+
+
+class SettingsView(QWidget):
+    preferences_saved = Signal(object)  # Preferences
+
+    def __init__(self, services: AppServices) -> None:
+        super().__init__()
+        self._services = services
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        outer.addWidget(scroll)
+        content = QWidget()
+        scroll.setWidget(content)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(14)
+        layout.addWidget(page_header("Configuración"))
+
+        # --- apariencia ---
+        appearance = QGroupBox("Apariencia")
+        form = QFormLayout(appearance)
+        self.theme_combo = QComboBox()
+        self.theme_combo.setMaximumWidth(240)
+        for value, label in THEME_CHOICES:
+            self.theme_combo.addItem(label, value)
+        form.addRow("Tema", self.theme_combo)
+        self.notifications_check = QCheckBox("Mostrar notificaciones al detectar amenazas")
+        self.tray_check = QCheckBox("Al cerrar la ventana, seguir en la bandeja del sistema")
+        form.addRow(self.notifications_check)
+        form.addRow(self.tray_check)
+        layout.addWidget(appearance)
+
+        # --- protección ---
+        protection = QGroupBox("Protección")
+        form = QFormLayout(protection)
+        self.realtime_check = QCheckBox("Activar la protección en tiempo real al iniciar")
+        self.processes_check = QCheckBox("Vigilar procesos nuevos")
+        self.auto_quarantine_check = QCheckBox(
+            "Aislar automáticamente lo malicioso (y terminar su proceso)"
+        )
+        form.addRow(self.realtime_check)
+        form.addRow(self.processes_check)
+        form.addRow(self.auto_quarantine_check)
+        layout.addWidget(protection)
+
+        # --- detección ---
+        detection = QGroupBox("Detección heurística")
+        form = QFormLayout(detection)
+        self.heuristics_check = QCheckBox("Usar heurística (detecta amenazas desconocidas)")
+        self.threshold_spin = QSpinBox()
+        self.threshold_spin.setMaximumWidth(120)
+        self.threshold_spin.setRange(20, 200)
+        self.threshold_spin.setSingleStep(5)
+        self.threshold_spin.setToolTip(
+            "Puntos necesarios para marcar un archivo como sospechoso. "
+            "Más bajo = más sensible (y más falsos positivos)."
+        )
+        self.heuristics_check.toggled.connect(self.threshold_spin.setEnabled)
+        form.addRow(self.heuristics_check)
+        form.addRow("Umbral (puntos)", self.threshold_spin)
+        layout.addWidget(detection)
+
+        # --- exclusiones ---
+        exclusions = QGroupBox("Exclusiones")
+        box = QVBoxLayout(exclusions)
+        box.addWidget(muted("Carpetas, archivos o patrones (p. ej. *.iso) que nunca se analizan."))
+        self.exclusions_list = QListWidget()
+        self.exclusions_list.setMinimumHeight(90)
+        self.exclusions_list.setMaximumHeight(150)
+        box.addWidget(self.exclusions_list)
+        self.add_folder_button = make_button("Añadir carpeta…")
+        self.add_pattern_button = make_button("Añadir patrón…")
+        self.remove_exclusion_button = make_button("Quitar")
+        self.add_folder_button.clicked.connect(self._add_folder)
+        self.add_pattern_button.clicked.connect(self._add_pattern)
+        self.remove_exclusion_button.clicked.connect(self._remove_exclusion)
+        box.addLayout(
+            button_row(
+                self.add_folder_button, self.add_pattern_button, self.remove_exclusion_button
+            )
+        )
+        layout.addWidget(exclusions)
+
+        # --- acciones ---
+        self.save_button = make_button("Guardar cambios", "primary")
+        self.reset_button = make_button("Restablecer valores de fábrica")
+        self.save_button.clicked.connect(self.save)
+        self.reset_button.clicked.connect(self._reset)
+        layout.addLayout(button_row(self.save_button, self.reset_button))
+        self.status = QLabel("")
+        self.status.setObjectName("Muted")
+        layout.addWidget(self.status)
+
+        # --- información ---
+        about = QGroupBox("Acerca de")
+        about_layout = QHBoxLayout(about)
+        s = services.base_settings
+        about_layout.addWidget(
+            muted(
+                f"{APP_NAME} {APP_VERSION}\nBase de datos: {s.db_path}\n"
+                f"Cuarentena: {s.quarantine_dir}\nReglas YARA: {s.yara_rules_dir}"
+            )
+        )
+        layout.addWidget(about)
+        layout.addStretch(1)
+
+        self.load(services.preferences)
+
+    # ------------------------------------------------------------------ datos
+
+    def load(self, prefs: Preferences) -> None:
+        self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(prefs.theme)))
+        self.notifications_check.setChecked(prefs.notifications)
+        self.tray_check.setChecked(prefs.minimize_to_tray)
+        self.realtime_check.setChecked(prefs.realtime_enabled)
+        self.processes_check.setChecked(prefs.watch_processes)
+        self.auto_quarantine_check.setChecked(prefs.auto_quarantine)
+        self.heuristics_check.setChecked(prefs.heuristics_enabled)
+        self.threshold_spin.setValue(prefs.heuristics_threshold)
+        self.threshold_spin.setEnabled(prefs.heuristics_enabled)
+        self.exclusions_list.clear()
+        self.exclusions_list.addItems(list(prefs.extra_exclusions))
+
+    def collect(self) -> Preferences:
+        exclusions = tuple(
+            self.exclusions_list.item(i).text() for i in range(self.exclusions_list.count())
+        )
+        return Preferences(
+            theme=str(self.theme_combo.currentData()),
+            realtime_enabled=self.realtime_check.isChecked(),
+            watch_processes=self.processes_check.isChecked(),
+            auto_quarantine=self.auto_quarantine_check.isChecked(),
+            notifications=self.notifications_check.isChecked(),
+            minimize_to_tray=self.tray_check.isChecked(),
+            heuristics_enabled=self.heuristics_check.isChecked(),
+            heuristics_threshold=self.threshold_spin.value(),
+            extra_exclusions=exclusions,
+        )
+
+    def save(self) -> None:
+        prefs = self.collect()
+        self._services.save_preferences(prefs)
+        self.status.setText("Cambios guardados.")
+        self.preferences_saved.emit(prefs)
+
+    def _reset(self) -> None:
+        if common.confirm(
+            self, "Restablecer", "¿Volver a la configuración de fábrica? Se perderán tus ajustes."
+        ):
+            prefs = self._services.reset_preferences()
+            self.load(prefs)
+            self.status.setText("Configuración restablecida.")
+            self.preferences_saved.emit(prefs)
+
+    # ------------------------------------------------------------------ exclusiones
+
+    def add_exclusion(self, value: str) -> None:
+        value = value.strip()
+        existing = {
+            self.exclusions_list.item(i).text() for i in range(self.exclusions_list.count())
+        }
+        if value and value not in existing:
+            self.exclusions_list.addItem(value)
+
+    def _add_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Carpeta a excluir")
+        if folder:
+            self.add_exclusion(folder)
+
+    def _add_pattern(self) -> None:
+        text, ok = QInputDialog.getText(
+            self, "Añadir patrón", "Patrón (p. ej. *.iso o node_modules):"
+        )
+        if ok:
+            self.add_exclusion(text)
+
+    def _remove_exclusion(self) -> None:
+        for item in self.exclusions_list.selectedItems():
+            self.exclusions_list.takeItem(self.exclusions_list.row(item))

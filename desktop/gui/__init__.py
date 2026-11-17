@@ -1,4 +1,6 @@
-"""Interfaz gráfica PySide6. Se implementa en la Fase 6.
+"""Interfaz gráfica PySide6 (Qt).
 
-Solo llama al motor (engine); el motor nunca importa este paquete.
+Regla de arquitectura: la GUI solo llama al motor (``engine``, ``protection``, ``core``);
+el motor nunca importa este paquete. Las tareas largas corren en hilos y se
+comunican con la interfaz mediante señales de Qt.
 """

@@ -3,21 +3,22 @@
 Antivirus para Windows con interfaz de escritorio (Python + PySide6) y página web oficial
 con panel de administración (Next.js + Firebase). Monorepo.
 
-> Estado: **Fase 5 completada**: detección por hash SHA-256, reglas YARA y heurística;
+> Estado: **Fase 6 completada**: detección por hash SHA-256, reglas YARA y heurística;
 > escaneo rápido, completo y personalizado; cuarentena cifrada; protección en tiempo real
-> de archivos y procesos; CLI.
+> de archivos y procesos; **interfaz gráfica** (PySide6) con bandeja del sistema; CLI.
 
 ## Estructura
 
 ```
 MikaelAntivirus/
 ├── desktop/                 App de escritorio (Python)
-│   ├── engine/              Motor: hash, firmas, detección, escáner
-│   ├── database/            SQLite local (schema.sql, db.py, rules/)
+│   ├── engine/              Motor: hash, firmas, YARA, heurística, escáner, cuarentena, historial
+│   ├── protection/          Tiempo real: archivos (watchdog) y procesos (psutil)
+│   ├── core/                Fábrica compartida por la CLI y la GUI
+│   ├── database/            SQLite local (schema.sql, db.py, preferencias, rules/)
 │   ├── config/              settings.toml + carga tipada
-│   ├── protection/          (Fase 5) tiempo real
+│   ├── gui/                 Interfaz PySide6 (vistas, workers, tema, bandeja)
 │   ├── updater/             (Fase 7) actualizador de firmas
-│   ├── gui/                 (Fase 6) interfaz PySide6
 │   ├── build/               (Fase 10) PyInstaller + Inno Setup
 │   ├── tests/               pytest
 │   └── main.py              CLI
@@ -50,6 +51,31 @@ pip install -r requirements-dev.txt        # 3. dependencias (app + pruebas)
 
 - `requirements.txt`: lo que la app necesita para funcionar (se empaquetará).
 - `requirements-dev.txt`: además, herramientas de pruebas y calidad (no se empaquetan).
+
+## Interfaz gráfica
+
+```powershell
+python main.py gui                  # abre la aplicación
+python main.py gui --minimized      # arranca oculta en la bandeja (para el inicio con Windows)
+```
+
+| Pantalla | Qué hace |
+|----------|----------|
+| **Panel** | Estado de la protección (activar/desactivar), último escaneo, amenazas de los últimos 7 días, archivos en cuarentena y detecciones recientes |
+| **Escaneo** | Rápido, completo, carpeta o archivo, con barra de progreso, cancelación y tabla de resultados. Lo malicioso se aísla solo; lo sospechoso se puede aislar con "Aislar seleccionados" |
+| **Cuarentena** | Restaurar (en su sitio o en otra carpeta), verificar integridad o eliminar definitivamente |
+| **Historial** | Escaneos realizados y todas las amenazas detectadas (por escaneo o en tiempo real) |
+| **Configuración** | Tema (claro, oscuro o el de Windows), notificaciones, bandeja, tiempo real, procesos, cuarentena automática, umbral heurístico y exclusiones |
+
+- **La ventana nunca se congela.** El escaneo corre en un `QThread` y la protección en tiempo
+  real en sus propios hilos; ambos hablan con la ventana solo mediante señales de Qt.
+- **Bandeja del sistema.** Al cerrar la ventana, la app sigue protegiendo desde el icono junto
+  al reloj (se puede desactivar). Desde ahí puedes hacer un escaneo rápido, activar o
+  desactivar la protección o salir. Las amenazas generan una notificación de Windows.
+- **Preferencias en SQLite.** `config/settings.toml` guarda los valores por defecto; lo que
+  cambias en Configuración se guarda en la base de datos y se aplica encima. Así una
+  actualización de la app no borra tus ajustes.
+- Los escaneos hechos desde la CLI también aparecen en el Historial.
 
 ## Uso de la CLI
 
@@ -229,6 +255,7 @@ pytest                                   # todas las pruebas
 pytest -v tests/test_scanner.py          # un archivo, con detalle
 pytest --cov=engine --cov-report=term-missing
 pytest -m "not eicar_disk"               # evita escribir EICAR en disco
+pytest tests/gui                         # solo la interfaz (sin abrir ventanas: modo offscreen)
 ruff check .                             # estilo y errores comunes
 ruff format .                            # formateo automático
 mypy                                     # verificación de tipos (modo estricto)

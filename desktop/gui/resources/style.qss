@@ -1,0 +1,284 @@
+/*
+  Hoja de estilos de Mikael Antivirus (plantilla).
+  Las variables (signo de dólar + nombre, p. ej. el color de fondo "bg") se
+  sustituyen con la paleta del tema: ver gui/theme.py. No escribir el signo de
+  dólar en los comentarios, porque también se interpretaría como variable.
+*/
+
+QWidget {
+    background: $bg;
+    color: $text;
+    font-family: "Segoe UI", "Inter", sans-serif;
+    font-size: 10pt;
+}
+
+QToolTip {
+    background: $surface2;
+    color: $text;
+    border: 1px solid $border;
+    padding: 4px 6px;
+}
+
+/* ---------------- Barra lateral ---------------- */
+QWidget#Sidebar {
+    background: $surface;
+    border-right: 1px solid $border;
+}
+QLabel#Brand {
+    font-size: 13pt;
+    font-weight: 600;
+    background: transparent;
+}
+QLabel#BrandSub {
+    color: $muted;
+    font-size: 8.5pt;
+    background: transparent;
+}
+QPushButton#NavButton {
+    text-align: left;
+    padding: 10px 14px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: $muted;
+    font-size: 10.5pt;
+}
+QPushButton#NavButton:hover {
+    background: $surface2;
+    color: $text;
+}
+QPushButton#NavButton:checked {
+    background: $accent_soft;
+    color: $accent;
+    font-weight: 600;
+}
+
+/* ---------------- Títulos y textos ---------------- */
+QLabel#PageTitle {
+    font-size: 18pt;
+    font-weight: 600;
+}
+QLabel#SectionTitle {
+    font-size: 11.5pt;
+    font-weight: 600;
+}
+QLabel#Muted {
+    color: $muted;
+}
+
+/* ---------------- Tarjetas ---------------- */
+QFrame#Card {
+    background: $surface;
+    border: 1px solid $border;
+    border-radius: 12px;
+}
+QFrame#Card QLabel {
+    background: transparent;
+}
+QLabel#CardTitle {
+    color: $muted;
+    font-size: 9pt;
+}
+QLabel#CardValue {
+    font-size: 17pt;
+    font-weight: 600;
+}
+
+/* ---------------- Estado de protección ---------------- */
+QFrame#Banner {
+    border-radius: 14px;
+    border: 1px solid $border;
+    background: $surface;
+}
+QFrame#Banner[state="ok"] {
+    background: $success_soft;
+    border-color: $success;
+}
+QFrame#Banner[state="warning"] {
+    background: $warning_soft;
+    border-color: $warning;
+}
+QFrame#Banner[state="danger"] {
+    background: $danger_soft;
+    border-color: $danger;
+}
+QFrame#Banner QLabel {
+    background: transparent;
+}
+QLabel#BannerTitle {
+    font-size: 15pt;
+    font-weight: 600;
+}
+
+/* ---------------- Botones ---------------- */
+QPushButton {
+    background: $surface2;
+    border: 1px solid $border;
+    border-radius: 8px;
+    padding: 7px 14px;
+}
+QPushButton:hover {
+    border-color: $accent;
+}
+QPushButton:pressed {
+    background: $border;
+}
+QPushButton:disabled {
+    color: $muted;
+    border-color: $border;
+}
+QPushButton[variant="primary"] {
+    background: $accent;
+    color: $on_accent;
+    border: 1px solid $accent;
+    font-weight: 600;
+}
+QPushButton[variant="primary"]:hover {
+    background: $accent_hover;
+}
+QPushButton[variant="primary"]:disabled {
+    background: $surface2;
+    color: $muted;
+    border-color: $border;
+}
+QPushButton[variant="danger"] {
+    color: $danger;
+    border-color: $danger;
+}
+QPushButton[variant="danger"]:disabled {
+    color: $muted;
+    border-color: $border;
+}
+
+/* ---------------- Tablas ---------------- */
+QTableWidget, QTreeWidget, QListWidget {
+    background: $surface;
+    alternate-background-color: $surface2;
+    border: 1px solid $border;
+    border-radius: 8px;
+    gridline-color: transparent;
+    selection-background-color: $accent_soft;
+    selection-color: $text;
+}
+QHeaderView::section {
+    background: $surface2;
+    color: $muted;
+    border: none;
+    border-bottom: 1px solid $border;
+    padding: 6px 8px;
+    font-weight: 600;
+}
+QTableCornerButton::section {
+    background: $surface2;
+    border: none;
+}
+
+/* ---------------- Campos ---------------- */
+QLineEdit, QSpinBox, QComboBox {
+    background: $surface;
+    border: 1px solid $border;
+    border-radius: 6px;
+    padding: 5px 8px;
+}
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus {
+    border-color: $accent;
+}
+QComboBox QAbstractItemView {
+    background: $surface;
+    border: 1px solid $border;
+    selection-background-color: $accent_soft;
+}
+QCheckBox {
+    spacing: 8px;
+    background: transparent;
+}
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border: 1px solid $muted;
+    border-radius: 4px;
+    background: $surface;
+}
+QCheckBox::indicator:hover {
+    border-color: $accent;
+}
+QCheckBox::indicator:checked {
+    background: $accent;
+    border-color: $accent;
+    image: url("$check_icon");
+}
+QCheckBox::indicator:disabled {
+    border-color: $border;
+}
+QComboBox::drop-down {
+    border: none;
+    width: 22px;
+}
+QSpinBox::up-button, QSpinBox::down-button {
+    border: none;
+    width: 18px;
+}
+QGroupBox {
+    border: 1px solid $border;
+    border-radius: 10px;
+    margin-top: 14px;
+    padding: 12px;
+    font-weight: 600;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 12px;
+    padding: 0 4px;
+}
+
+/* ---------------- Progreso ---------------- */
+QProgressBar {
+    background: $surface2;
+    border: 1px solid $border;
+    border-radius: 7px;
+    height: 14px;
+    text-align: center;
+    color: $text;
+}
+QProgressBar::chunk {
+    background: $accent;
+    border-radius: 6px;
+}
+
+/* ---------------- Pestañas ---------------- */
+QTabWidget::pane {
+    border: none;
+}
+QTabBar::tab {
+    background: transparent;
+    color: $muted;
+    padding: 8px 16px;
+    border-bottom: 2px solid transparent;
+}
+QTabBar::tab:selected {
+    color: $accent;
+    border-bottom: 2px solid $accent;
+}
+
+QScrollBar:vertical {
+    background: transparent;
+    width: 10px;
+}
+QScrollBar::handle:vertical {
+    background: $border;
+    border-radius: 5px;
+    min-height: 30px;
+}
+QScrollBar:horizontal {
+    background: transparent;
+    height: 10px;
+}
+QScrollBar::handle:horizontal {
+    background: $border;
+    border-radius: 5px;
+    min-width: 30px;
+}
+QScrollBar::add-line, QScrollBar::sub-line {
+    height: 0;
+    width: 0;
+}

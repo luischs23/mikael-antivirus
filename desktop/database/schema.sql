@@ -24,6 +24,39 @@ CREATE TABLE IF NOT EXISTS quarantine (
 );
 CREATE INDEX IF NOT EXISTS idx_quarantine_sha256 ON quarantine (sha256);
 
+-- Historial de escaneos (v3).
+CREATE TABLE IF NOT EXISTS scan_history (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_type     TEXT NOT NULL,
+    targets       TEXT NOT NULL,              -- lista JSON
+    started_at    TEXT NOT NULL,
+    finished_at   TEXT,
+    files_scanned INTEGER NOT NULL DEFAULT 0,
+    threats_found INTEGER NOT NULL DEFAULT 0,
+    errors        INTEGER NOT NULL DEFAULT 0,
+    cancelled     INTEGER NOT NULL DEFAULT 0
+);
+
+-- Cada amenaza detectada, venga de un escaneo o de la protección en tiempo real (v3).
+CREATE TABLE IF NOT EXISTS threat_log (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    detected_at   TEXT NOT NULL,
+    source        TEXT NOT NULL,              -- scan | realtime-file | realtime-process
+    scan_id       INTEGER REFERENCES scan_history (id) ON DELETE CASCADE,
+    path          TEXT NOT NULL,
+    sha256        TEXT NOT NULL,
+    verdict       TEXT NOT NULL,
+    threat_names  TEXT NOT NULL,
+    action        TEXT NOT NULL DEFAULT 'reported'
+);
+CREATE INDEX IF NOT EXISTS idx_threat_log_detected ON threat_log (detected_at);
+
+-- Preferencias del usuario (v3): clave → valor JSON.
+CREATE TABLE IF NOT EXISTS preferences (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 -- Firma incorporada: archivo de prueba estándar EICAR (inofensivo).
 -- Permite comprobar que el motor funciona sin descargar nada.
 INSERT OR IGNORE INTO signatures (sha256, name, source)

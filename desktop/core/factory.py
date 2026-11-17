@@ -1,0 +1,167 @@
+"""Fábrica: convierte la configuración en objetos del motor listos para usar.
+
+La CLI (``main.py``) y la GUI (``gui/``) llaman a estas funciones, así ambas
+interfaces se comportan exactamente igual (mismas exclusiones, mismos motores,
+mismas carpetas propias protegidas).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+from collections.abc import Iterable, Sequence
+
+from config.settings import Settings
+from database.preferences import Preferences
+from engine.detection import DetectionEngine
+from engine.exclusions import ExclusionRules
+from engine.heuristics import HeuristicEngine
+from engine.scan_targets import ScanTarget, ScanType, full_scan_targets, quick_scan_targets
+from engine.scanner import ScanOptions
+from engine.signatures import SignatureLookup
+from engine.yara_engine import YaraEngine, YaraUnavailableError
+from protection.handler import ResponsePolicy
+from protection.realtime import RealtimeConfig, expand_watch_paths
+
+
+def split_exclusions(values: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Separa exclusiones escritas por el usuario en rutas existentes y patrones."""
+    paths: list[str] = []
+    patterns: list[str] = []
+    for value in values:
+        value = value.strip()
+        if not value:
+            continue
+        has_wildcard = any(ch in value for ch in "*?[")
+        is_path = not has_wildcard and os.path.exists(os.path.expandvars(value))
+        (paths if is_path else patterns).append(value)
+    return paths, patterns
+
+
+def apply_preferences(settings: Settings, prefs: Preferences) -> Settings:
+    """Aplica las preferencias del usuario (SQLite) sobre los valores por defecto (TOML)."""
+    extra_paths, extra_patterns = split_exclusions(prefs.extra_exclusions)
+    return dataclasses.replace(
+        settings,
+        heuristics_enabled=prefs.heuristics_enabled,
+        heuristics_threshold=prefs.heuristics_threshold,
+        realtime_watch_processes=prefs.watch_processes,
+        realtime_quarantine_malicious=prefs.auto_quarantine,
+        realtime_terminate_malicious=prefs.auto_quarantine,
+        exclude_paths=(*settings.exclude_paths, *extra_paths),
+        exclude_patterns=(*settings.exclude_patterns, *extra_patterns),
+    )
+
+
+def own_paths(settings: Settings, include_data_dir: bool = False) -> list[str]:
+    """Carpetas del propio antivirus que no se analizan.
+
+    * Las reglas YARA contienen los textos que buscan (se detectarían a sí mismas).
+    * La cuarentena ya está aislada y cifrada.
+    * En tiempo real, además, la carpeta de datos: la base SQLite y sus -wal/-shm
+      cambian constantemente. (En un escaneo no se excluye, porque con ``--db`` podría
+      ser una carpeta del usuario.)
+    """
+    paths = [str(settings.yara_rules_dir), str(settings.quarantine_dir)]
+    if include_data_dir:
+        paths.append(str(settings.db_path.parent))
+    return paths
+
+
+def build_detection_engine(
+    settings: Settings, signatures: SignatureLookup
+) -> tuple[DetectionEngine, list[str]]:
+    """Crea el motor con los módulos activados. Devuelve ``(motor, avisos)``."""
+    warnings: list[str] = []
+    yara_engine: YaraEngine | None = None
+    if settings.yara_enabled:
+        try:
+            yara_engine = YaraEngine.from_directory(
+                settings.yara_rules_dir, timeout=settings.yara_timeout
+            )
+        except YaraUnavailableError as exc:
+            warnings.append(f"YARA desactivado: {exc}")
+        else:
+            warnings += [
+                f"Regla YARA '{name}' ignorada: {error}"
+                for name, error in yara_engine.report.failed.items()
+            ]
+    heuristics = (
+        HeuristicEngine(threshold=settings.heuristics_threshold)
+        if settings.heuristics_enabled
+        else None
+    )
+    engine = DetectionEngine(
+        signatures,
+        yara=yara_engine,
+        heuristics=heuristics,
+        chunk_size=settings.chunk_size,
+        content_limit=settings.content_limit,
+    )
+    return engine, warnings
+
+
+def build_exclusions(
+    settings: Settings,
+    extra_paths: Sequence[str] = (),
+    extra_patterns: Sequence[str] = (),
+    realtime: bool = False,
+) -> ExclusionRules:
+    patterns = [*settings.exclude_patterns, *extra_patterns]
+    if realtime:
+        patterns += settings.realtime_ignore_patterns
+    return ExclusionRules.build(
+        paths=[*settings.exclude_paths, *extra_paths, *own_paths(settings, realtime)],
+        patterns=patterns,
+    )
+
+
+def build_scan_options(
+    settings: Settings,
+    scan_type: ScanType,
+    exclusions: ExclusionRules,
+    estimate_total: bool = True,
+    progress_interval: float = 0.1,
+) -> ScanOptions:
+    max_size = (
+        settings.quick_max_file_size if scan_type is ScanType.QUICK else settings.max_file_size
+    )
+    return ScanOptions(
+        max_file_size=max_size,
+        follow_symlinks=settings.follow_symlinks,
+        exclusions=exclusions,
+        estimate_total=settings.estimate_total and estimate_total,
+        progress_interval=progress_interval,
+    )
+
+
+def targets_for(
+    scan_type: ScanType, settings: Settings, paths: Sequence[str] = ()
+) -> list[ScanTarget]:
+    if scan_type is ScanType.QUICK:
+        return quick_scan_targets()
+    if scan_type is ScanType.FULL:
+        return full_scan_targets(settings.include_removable)
+    return [ScanTarget(p) for p in paths]
+
+
+def build_response_policy(settings: Settings, report_only: bool = False) -> ResponsePolicy:
+    return ResponsePolicy(
+        quarantine_malicious=settings.realtime_quarantine_malicious and not report_only,
+        terminate_malicious_processes=settings.realtime_terminate_malicious and not report_only,
+    )
+
+
+def build_realtime_config(
+    settings: Settings, watch_files: bool = True, watch_processes: bool = True
+) -> RealtimeConfig:
+    return RealtimeConfig(
+        watch_paths=tuple(expand_watch_paths(settings.realtime_watch)),
+        watch_files=watch_files,
+        watch_processes=settings.realtime_watch_processes and watch_processes,
+        settle_seconds=settings.realtime_settle_seconds,
+        process_interval=settings.realtime_process_interval,
+        scan_running_on_start=settings.realtime_scan_running_on_start,
+        max_file_size=settings.max_file_size,
+        exclusions=build_exclusions(settings, realtime=True),
+    )

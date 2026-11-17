@@ -1,0 +1,91 @@
+"""Puente entre la protección en tiempo real (hilos de Python) y la interfaz (Qt).
+
+Los monitores llaman al callback desde SUS hilos. Aquí ese callback solo emite una
+señal de Qt; como el ``RealtimeService`` vive en el hilo de la interfaz, Qt entrega
+la señal en ese hilo y la interfaz puede actualizarse sin riesgos.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+
+from PySide6.QtCore import QObject, Signal
+
+from core import factory
+from engine.quarantine import QuarantineError, QuarantineManager
+from engine.signatures import SignatureStore
+from gui.services import AppServices
+from protection.handler import ThreatEvent, ThreatHandler
+from protection.realtime import RealtimeProtection
+
+logger = logging.getLogger(__name__)
+
+
+class RealtimeService(QObject):
+    threat_detected = Signal(object)  # ThreatEvent
+    state_changed = Signal(bool)
+    error = Signal(str)
+
+    def __init__(self, services: AppServices, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._services = services
+        self._protection: RealtimeProtection | None = None
+        self._conn: sqlite3.Connection | None = None
+        self.watched_paths: list[str] = []
+
+    @property
+    def is_running(self) -> bool:
+        return self._protection is not None
+
+    def start(self) -> bool:
+        if self.is_running:
+            return True
+        settings = self._services.settings
+        try:
+            # Conexión propia, compartida por los hilos de los monitores bajo el
+            # candado del ThreatHandler.
+            conn = self._services.open_connection(check_same_thread=False)
+            engine, warnings = factory.build_detection_engine(settings, SignatureStore(conn))
+            for warning in warnings:
+                logger.warning(warning)
+            policy = factory.build_response_policy(settings)
+            manager = (
+                QuarantineManager.open(conn, settings.quarantine_dir, settings.quarantine_key_file)
+                if policy.quarantine_malicious
+                else None
+            )
+            handler = ThreatHandler(engine, manager, policy, on_event=self._from_worker_thread)
+            protection = RealtimeProtection(handler, factory.build_realtime_config(settings))
+            protection.start()
+        except (OSError, sqlite3.Error, QuarantineError) as exc:
+            logger.exception("No se pudo iniciar la protección en tiempo real")
+            self.error.emit(str(exc))
+            return False
+        self._conn, self._protection = conn, protection
+        self.watched_paths = (
+            list(protection.file_monitor.watched) if protection.file_monitor else []
+        )
+        self.state_changed.emit(True)
+        return True
+
+    def stop(self) -> None:
+        if self._protection is None:
+            return
+        self._protection.stop()
+        self._protection = None
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+        self.watched_paths = []
+        self.state_changed.emit(False)
+
+    def restart(self) -> None:
+        """Aplica una configuración nueva (p. ej. tras guardar preferencias)."""
+        if self.is_running:
+            self.stop()
+            self.start()
+
+    def _from_worker_thread(self, event: ThreatEvent) -> None:
+        # Se ejecuta en un hilo de los monitores: solo emitir, nada de widgets.
+        self.threat_detected.emit(event)

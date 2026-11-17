@@ -12,7 +12,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 2  # v2: tabla quarantine
+SCHEMA_VERSION = 3  # v2: quarantine · v3: scan_history, threat_log, preferences
 MEMORY_DB = ":memory:"
 
 

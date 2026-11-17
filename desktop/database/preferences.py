@@ -33,6 +33,11 @@ class Preferences:
     heuristics_enabled: bool = True
     heuristics_threshold: int = 60
     extra_exclusions: tuple[str, ...] = field(default_factory=tuple)
+    auto_update: bool = True
+    # Telemetría anónima: DESACTIVADA por defecto (el usuario debe aceptarla).
+    telemetry_enabled: bool = False
+    install_id: str = ""  # aleatorio, se genera la primera vez que se activa la telemetría
+    telemetry_last_sent: str = ""  # fecha ISO del último envío (como mucho uno al día)
 
     def __post_init__(self) -> None:
         if self.theme not in THEMES:

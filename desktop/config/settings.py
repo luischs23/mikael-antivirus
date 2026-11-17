@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from config.env import parse_env_file
+
 DESKTOP_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_SETTINGS_PATH = DESKTOP_DIR / "config" / "settings.toml"
+DEFAULT_ENV_PATH = DESKTOP_DIR / ".env"
+DEFAULT_FIRESTORE_URL = "https://firestore.googleapis.com/v1"
 
 _KIB = 1024
 _MIB = 1024 * 1024
@@ -45,6 +52,13 @@ class Settings:
     realtime_scan_running_on_start: bool
     realtime_quarantine_malicious: bool
     realtime_terminate_malicious: bool
+    firebase_project_id: str
+    firestore_url: str
+    signatures_doc: str
+    updates_enabled: bool
+    update_interval_hours: float
+    update_max_size: int
+    update_public_key: str
     log_level: str
 
 
@@ -63,8 +77,14 @@ def _resolve(value: str) -> Path:
     return path if path.is_absolute() else DESKTOP_DIR / path
 
 
-def load_settings(path: Path | None = None) -> Settings:
-    """Carga la configuración. Las rutas relativas se resuelven desde ``desktop/``."""
+def load_settings(path: Path | None = None, env_path: Path | None = DEFAULT_ENV_PATH) -> Settings:
+    """Carga la configuración. Las rutas relativas se resuelven desde ``desktop/``.
+
+    Los datos de Firebase salen del archivo ``.env`` (o de variables de entorno del
+    sistema, que tienen prioridad). ``env_path=None`` ignora el archivo ``.env``.
+    """
+    env: dict[str, str] = parse_env_file(env_path) if env_path is not None else {}
+    env.update(os.environ)
     settings_path = path or DEFAULT_SETTINGS_PATH
     try:
         with settings_path.open("rb") as fh:
@@ -113,6 +133,31 @@ def load_settings(path: Path | None = None) -> Settings:
     if max_mb < 0 or quick_mb < 0:
         raise SettingsError("max_file_size_mb no puede ser negativo")
 
+    updates_cfg = raw.get("updates", {})
+    try:
+        interval = float(
+            env.get("UPDATE_CHECK_INTERVAL_HOURS") or updates_cfg.get("check_interval_hours", 6)
+        )
+    except ValueError as exc:
+        raise SettingsError("UPDATE_CHECK_INTERVAL_HOURS debe ser un número") from exc
+    max_package_mb = int(updates_cfg.get("max_package_mb", 50))
+    if interval <= 0:
+        raise SettingsError("El intervalo de actualización debe ser mayor que 0")
+    if max_package_mb <= 0:
+        raise SettingsError("updates.max_package_mb debe ser mayor que 0")
+
+    public_key = str(updates_cfg.get("public_key", "")).strip()
+    if public_key:
+        try:
+            key_ok = len(base64.b64decode(public_key, validate=True)) == 32
+        except binascii.Error:
+            key_ok = False
+        if not key_ok:
+            raise SettingsError(
+                "updates.public_key no es una clave Ed25519 válida (44 caracteres en base64, "
+                "terminada en '='). ¿Se quedó algún carácter sin copiar?"
+            )
+
     max_file_size = max_mb * _MIB if max_mb > 0 else None
     return Settings(
         db_path=db_path,
@@ -140,5 +185,12 @@ def load_settings(path: Path | None = None) -> Settings:
         realtime_scan_running_on_start=bool(realtime_cfg.get("scan_running_on_start", True)),
         realtime_quarantine_malicious=bool(realtime_cfg.get("quarantine_malicious", True)),
         realtime_terminate_malicious=bool(realtime_cfg.get("terminate_malicious_processes", True)),
+        firebase_project_id=env.get("FIREBASE_PROJECT_ID", "").strip(),
+        firestore_url=env.get("MIKAEL_FIRESTORE_URL", DEFAULT_FIRESTORE_URL).rstrip("/"),
+        signatures_doc=env.get("FIREBASE_SIGNATURES_DOC", "signatures/latest").strip("/"),
+        updates_enabled=bool(updates_cfg.get("enabled", True)),
+        update_interval_hours=interval,
+        update_max_size=max_package_mb * _MIB,
+        update_public_key=public_key,
         log_level=str(logging_cfg.get("level", "WARNING")).upper(),
     )

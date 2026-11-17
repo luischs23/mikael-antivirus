@@ -7,6 +7,7 @@ Uso (desde la carpeta desktop/):
     python main.py hash ARCHIVO
     python main.py signatures count | add | import
     python main.py gui                        # interfaz gráfica
+    python main.py update [--check|--rollback]  # firmas desde Firebase
 
 Códigos de salida de los escaneos: 0 = limpio, 1 = amenazas, 2 = error de uso,
 130 = cancelado con Ctrl+C.
@@ -63,6 +64,8 @@ from protection.handler import (
     ThreatSource,
 )
 from protection.realtime import RealtimeProtection
+from updater.package import PackageError, build_package, generate_keypair, load_private_key
+from updater.signature_updater import UpdateError
 
 EXIT_CLEAN = 0
 EXIT_THREATS = 1
@@ -95,9 +98,15 @@ err_console = Console(stderr=True)
 class AppContext:
     settings: Settings
 
-    def open_db(self, *, check_same_thread: bool = True) -> sqlite3.Connection:
+    def open_db(
+        self, *, check_same_thread: bool = True, attach_package: bool = True
+    ) -> sqlite3.Connection:
         try:
-            return connect(self.settings.db_path, check_same_thread=check_same_thread)
+            return connect(
+                self.settings.db_path,
+                check_same_thread=check_same_thread,
+                attach_package=attach_package,
+            )
         except DatabaseError as exc:
             err_console.print(f"[red]Error:[/red] {exc}")
             raise typer.Exit(EXIT_ERROR) from exc
@@ -759,6 +768,159 @@ def gui(
 
     argv = ["mikael-antivirus", "--minimized"] if minimized else ["mikael-antivirus"]
     raise typer.Exit(run(_ctx(ctx).settings, argv))
+
+
+# --------------------------------------------------------------------------- actualizaciones
+
+
+@app.command()
+def update(
+    ctx: typer.Context,
+    check: Annotated[
+        bool, typer.Option("--check", help="Solo comprobar si hay una versión nueva.")
+    ] = False,
+    force: Annotated[
+        bool, typer.Option("--force", help="Reinstalar aunque ya esté actualizada.")
+    ] = False,
+    rollback: Annotated[
+        bool, typer.Option("--rollback", help="Volver a la versión anterior de las firmas.")
+    ] = False,
+) -> None:
+    """Actualiza las firmas desde Firebase (verifica SHA-256 y firma antes de instalar)."""
+    settings = _ctx(ctx).settings
+    conn = _ctx(ctx).open_db()
+    try:
+        updater = factory.build_signature_updater(settings, conn)
+        if rollback:
+            result = updater.rollback()
+            console.print(f"[green]✔[/green] {result.message}")
+            return
+        if check:
+            status = updater.check()
+            current = status.current_version if status.current_version is not None else "ninguna"
+            console.print(f"Versión instalada: [bold]{current}[/bold]")
+            if status.remote is None:
+                console.print("No hay paquetes publicados en Firebase.")
+            else:
+                console.print(f"Versión publicada: [bold]{status.remote.version}[/bold]")
+                if status.update_available:
+                    console.print("[yellow]Hay una actualización disponible.[/yellow]")
+                else:
+                    console.print("[green]Las firmas están al día.[/green]")
+            return
+        console.print("Buscando actualizaciones de firmas…")
+        result = updater.update(force=force)
+        color = "green" if result.installed else "dim"
+        console.print(f"[{color}]{result.message}[/{color}]")
+    except UpdateError as exc:
+        err_console.print(f"[red]Error ({exc.kind.value}):[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+    finally:
+        conn.close()
+
+
+@signatures_app.command("keygen")
+def signatures_keygen(
+    out: Annotated[
+        Path, typer.Option("--out", help="Archivo donde guardar la clave PRIVADA (.pem).")
+    ] = Path("update_signing_private.pem"),
+) -> None:
+    """Genera el par de claves Ed25519 para firmar los paquetes de firmas.
+
+    La clave PRIVADA firma los paquetes: guárdala fuera del repositorio y nunca la
+    subas a la nube. La clave PÚBLICA va en config/settings.toml ([updates] public_key).
+    """
+    if out.exists():
+        err_console.print(f"[red]Error:[/red] {out} ya existe; no se sobrescribe una clave.")
+        raise typer.Exit(EXIT_ERROR)
+    private_pem, public_b64 = generate_keypair()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(private_pem)
+    console.print(f"[green]✔ Clave privada guardada en[/green] {out}")
+    console.print("[yellow]Guárdala en un lugar seguro, FUERA del repositorio.[/yellow]")
+    console.print("\nClave pública (cópiala en settings.toml → [updates] public_key):")
+    console.print(public_b64, soft_wrap=True)
+
+
+@signatures_app.command("build-package")
+def signatures_build_package(
+    ctx: typer.Context,
+    output: Annotated[Path, typer.Argument(help="Archivo .db a crear.")],
+    version: Annotated[int, typer.Option("--version", min=1, help="Número de versión.")],
+    from_files: Annotated[
+        list[Path] | None,
+        typer.Option("--from", exists=True, dir_okay=False, help="Archivo 'sha256;nombre'."),
+    ] = None,
+    rules: Annotated[
+        Path | None,
+        typer.Option("--rules", exists=True, file_okay=False, help="Carpeta con reglas .yar."),
+    ] = None,
+    include_local: Annotated[
+        bool, typer.Option("--include-local", help="Incluir las firmas de la base local.")
+    ] = False,
+    sign_key: Annotated[
+        Path | None,
+        typer.Option("--sign-key", exists=True, dir_okay=False, help="Clave privada Ed25519."),
+    ] = None,
+) -> None:
+    """Crea un paquete de firmas para publicarlo en Firebase (lo usa el administrador)."""
+    signatures: list[Signature] = []
+    for file in from_files or []:
+        for line_no, raw in enumerate(file.read_text(encoding="utf-8").splitlines(), start=1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            sha, _, name = line.partition(";")
+            try:
+                signatures.append(Signature(sha256=sha, name=name or "Desconocida"))
+            except InvalidSignatureError as exc:
+                err_console.print(f"[yellow]{file}:{line_no} ignorada:[/yellow] {exc}")
+    if include_local:
+        conn = _ctx(ctx).open_db(attach_package=False)
+        try:
+            rows = conn.execute(
+                "SELECT sha256, name FROM signatures WHERE source != 'builtin'"
+            ).fetchall()
+        finally:
+            conn.close()
+        signatures += [Signature(sha256=r[0], name=r[1]) for r in rows]
+
+    rule_sources = {}
+    if rules is not None:
+        for path in sorted(rules.glob("*.yar")) + sorted(rules.glob("*.yara")):
+            rule_sources[path.stem] = path.read_text(encoding="utf-8")
+
+    try:
+        key = load_private_key(sign_key) if sign_key else None
+        manifest = build_package(output, version, signatures, rule_sources, key)
+    except PackageError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+
+    console.print(f"[green]✔ Paquete creado:[/green] {output}")
+    console.print(
+        f"  {manifest.signature_count} firmas · {manifest.rule_count} reglas · "
+        f"{_format_bytes(manifest.size)}"
+    )
+    if manifest.signature is None:
+        console.print("[yellow]  Sin firma digital (usa --sign-key para firmarlo).[/yellow]")
+    console.print(
+        "\nPublica en Firestore (documento signatures/latest) estos datos, con la URL de "
+        "descarga del archivo en Storage (carpeta signatures/):"
+    )
+    console.print_json(
+        json.dumps(
+            {
+                "version": manifest.version,
+                "url": f"https://…/signatures%2F{output.name}?alt=media",
+                "sha256": manifest.sha256,
+                "size": manifest.size,
+                "signature": manifest.signature,
+                "signature_count": manifest.signature_count,
+                "rule_count": manifest.rule_count,
+            }
+        )
+    )
 
 
 # --------------------------------------------------------------------------- hash

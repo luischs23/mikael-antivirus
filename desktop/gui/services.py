@@ -9,19 +9,24 @@ de trabajo (escaneo, tiempo real) abren su propia conexión con ``open_connectio
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from config.settings import Settings
 from core import factory
-from database.db import connect
+from database.db import PACKAGE_SCHEMA, attach_active_package, connect
 from database.preferences import Preferences, PreferencesStore
 from engine.history import History
 from engine.quarantine import QuarantineManager
 from engine.signatures import SignatureStore
+from updater.signature_updater import UpdateResult
+from updater.telemetry import TelemetryReport, new_install_id, os_description
 
 APP_NAME = "Mikael Antivirus"
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.7.0"
 
 
 class AppServices:
@@ -62,8 +67,66 @@ class AppServices:
     def signature_count(self) -> int:
         return SignatureStore(self.conn).count()
 
+    def signature_package_version(self) -> int | None:
+        return SignatureStore(self.conn).package_version()
+
     def threats_last_days(self, days: int = 7) -> int:
         return self.history.count_threats_since(datetime.now(UTC) - timedelta(days=days))
+
+    # ---------------------------------------------------------------- actualizaciones
+
+    @property
+    def updates_configured(self) -> bool:
+        """``True`` si hay un proyecto de Firebase configurado en ``desktop/.env``."""
+        s = self.base_settings
+        return s.updates_enabled and bool(s.firebase_project_id)
+
+    def reload_signatures(self) -> None:
+        """Vuelve a adjuntar el paquete activo a la conexión de la interfaz (tras actualizar)."""
+        with contextlib.suppress(sqlite3.Error):
+            self.conn.execute(f"DETACH DATABASE {PACKAGE_SCHEMA}")
+        attach_active_package(self.conn, Path(self.base_settings.db_path))
+
+    def run_signature_update(self, force: bool = False) -> UpdateResult:
+        """Busca e instala firmas nuevas. Pensado para ejecutarse en un hilo de trabajo:
+        abre (y cierra) su propia conexión."""
+        conn = connect(self.base_settings.db_path, attach_package=False)
+        try:
+            return factory.build_signature_updater(self.base_settings, conn).update(force)
+        finally:
+            conn.close()
+
+    # ---------------------------------------------------------------- telemetría
+
+    def telemetry_report(self) -> TelemetryReport:
+        """Datos anónimos que se enviarían (solo si el usuario activó la telemetría)."""
+        since = datetime.now(UTC) - timedelta(days=7)
+        scans = sum(1 for s in self.history.list_scans(limit=10000) if s.started_at >= since)
+        return TelemetryReport(
+            install_id=self.preferences.install_id or new_install_id(),
+            app_version=APP_VERSION,
+            os=os_description(),
+            signatures_version=self.signature_package_version() or 0,
+            scans_7d=scans,
+            threats_7d=self.history.count_threats_since(since),
+        )
+
+    def telemetry_due(self, now: datetime | None = None) -> bool:
+        """Como mucho un envío al día, y solo con la telemetría activada."""
+        prefs = self.preferences
+        if not prefs.telemetry_enabled or not self.base_settings.firebase_project_id:
+            return False
+        if not prefs.telemetry_last_sent:
+            return True
+        try:
+            last = datetime.fromisoformat(prefs.telemetry_last_sent)
+        except ValueError:
+            return True
+        return (now or datetime.now(UTC)) - last >= timedelta(hours=24)
+
+    def mark_telemetry_sent(self, when: datetime | None = None) -> None:
+        stamp = (when or datetime.now(UTC)).isoformat()
+        self.save_preferences(dataclasses.replace(self.preferences, telemetry_last_sent=stamp))
 
     def close(self) -> None:
         self.conn.close()

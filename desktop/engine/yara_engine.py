@@ -96,9 +96,18 @@ class YaraEngine:
         return cls(rules, report, timeout)
 
     @classmethod
-    def from_directory(cls, rules_dir: Path, timeout: int = DEFAULT_TIMEOUT_SECONDS) -> YaraEngine:
-        """Carga todos los ``.yar``/``.yara`` de una carpeta (no recursivo)."""
-        sources: dict[str, str] = {}
+    def from_directory(
+        cls,
+        rules_dir: Path,
+        timeout: int = DEFAULT_TIMEOUT_SECONDS,
+        extra_sources: Mapping[str, str] | None = None,
+    ) -> YaraEngine:
+        """Carga todos los ``.yar``/``.yara`` de una carpeta (no recursivo).
+
+        ``extra_sources``: reglas adicionales ``{namespace: texto}`` (p. ej. las que
+        trae el paquete de firmas descargado).
+        """
+        sources: dict[str, str] = dict(extra_sources or {})
         unreadable: dict[str, str] = {}
         if rules_dir.is_dir():
             for path in sorted(rules_dir.iterdir()):

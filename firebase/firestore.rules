@@ -1,0 +1,80 @@
+rules_version = '2';
+
+// Reglas de Firestore de Mikael Antivirus.
+//
+// Principio: todo está CERRADO salvo lo que se abre explícitamente aquí abajo.
+//  - Información de firmas y versiones: cualquiera puede LEERLA (la app de escritorio
+//    la consulta sin iniciar sesión); solo un ADMINISTRADOR puede escribirla.
+//  - Telemetría: la app solo puede CREAR documentos anónimos con un formato exacto;
+//    nadie puede modificarlos y solo un administrador puede leerlos o borrarlos.
+//
+// "Administrador" = usuario de Firebase Auth con el custom claim  admin: true
+// (se asigna con un script de servidor; ver docs en la Fase 9).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null && request.auth.token.admin == true;
+    }
+
+    function isSha256(value) {
+      return value is string && value.matches('^[0-9a-f]{64}$');
+    }
+
+    // Documento signatures/latest: versión, URL, SHA-256, tamaño y firma del paquete.
+    function isValidSignaturePackage(data) {
+      return data.keys().hasAll(['version', 'url', 'sha256', 'size'])
+        && data.keys().hasOnly(['version', 'url', 'sha256', 'size', 'signature',
+                                'published_at', 'notes', 'signature_count', 'rule_count'])
+        && data.version is int && data.version > 0
+        && data.url is string && data.url.matches('^https://.+')
+        && isSha256(data.sha256)
+        && data.size is int && data.size > 0 && data.size <= 50 * 1024 * 1024
+        && (!('signature' in data) || data.signature is string)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500));
+    }
+
+    match /signatures/{docId} {
+      allow read: if true;
+      allow create, update: if isAdmin()
+        && docId == 'latest'
+        && isValidSignaturePackage(request.resource.data)
+        // Nunca publicar una versión menor o igual a la actual (evita "downgrades").
+        && (resource == null || request.resource.data.version > resource.data.version);
+      allow delete: if isAdmin();
+    }
+
+    // Versiones publicadas de la aplicación (instaladores), para la web y la app.
+    match /releases/{releaseId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Telemetría opcional y anónima.
+    match /telemetry/{reportId} {
+      // Sin sesión (la app de escritorio no inicia sesión), pero con formato estricto.
+      allow create: if isValidTelemetry(request.resource.data);
+      allow read, delete: if isAdmin();
+      allow update: if false;
+    }
+
+    function isValidTelemetry(data) {
+      return data.keys().hasOnly(['install_id', 'app_version', 'os', 'signatures_version',
+                                  'scans_7d', 'threats_7d'])
+        && data.keys().hasAll(['install_id', 'app_version', 'os', 'signatures_version',
+                               'scans_7d', 'threats_7d'])
+        && data.install_id is string && data.install_id.matches('^[0-9a-f]{32}$')
+        && data.app_version is string && data.app_version.size() <= 20
+        && data.os is string && data.os.size() <= 40
+        && data.signatures_version is int && data.signatures_version >= 0
+        && data.scans_7d is int && data.scans_7d >= 0 && data.scans_7d <= 100000
+        && data.threats_7d is int && data.threats_7d >= 0 && data.threats_7d <= 100000;
+    }
+
+    // Todo lo demás: denegado.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

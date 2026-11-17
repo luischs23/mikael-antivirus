@@ -57,6 +57,20 @@ CREATE TABLE IF NOT EXISTS preferences (
     value TEXT NOT NULL
 );
 
+-- Paquete de firmas descargado que está activo (v4). Una sola fila (id = 1).
+-- Instalar una versión = cambiar esta fila en una transacción (operación atómica).
+-- Los datos de la versión anterior se conservan para poder revertir.
+CREATE TABLE IF NOT EXISTS signature_package (
+    id               INTEGER PRIMARY KEY CHECK (id = 1),
+    version          INTEGER NOT NULL,
+    file_name        TEXT NOT NULL,
+    sha256           TEXT NOT NULL CHECK (length(sha256) = 64),
+    installed_at     TEXT NOT NULL,
+    previous_version INTEGER,
+    previous_file    TEXT,
+    previous_sha256  TEXT
+);
+
 -- Firma incorporada: archivo de prueba estándar EICAR (inofensivo).
 -- Permite comprobar que el motor funciona sin descargar nada.
 INSERT OR IGNORE INTO signatures (sha256, name, source)

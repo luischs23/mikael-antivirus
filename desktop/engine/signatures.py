@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from database.db import PACKAGE_SCHEMA, has_attached_package
+
 logger = logging.getLogger(__name__)
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -66,41 +68,71 @@ class SignatureStore:
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
+        # ¿Hay un paquete de firmas descargado adjunto a esta conexión? (ver database/db.py)
+        self._has_package = has_attached_package(conn)
+
+    @property
+    def has_package(self) -> bool:
+        return self._has_package
 
     def add(self, signature: Signature) -> bool:
         """Agrega una firma. Devuelve ``False`` si el hash ya existía."""
         with self._conn:  # transacción: commit automático o rollback si hay error
             cursor = self._conn.execute(
-                "INSERT OR IGNORE INTO signatures (sha256, name, source) VALUES (?, ?, ?)",
+                "INSERT OR IGNORE INTO main.signatures (sha256, name, source) VALUES (?, ?, ?)",
                 (signature.sha256, signature.name, signature.source),
             )
         return cursor.rowcount == 1
 
     def add_many(self, signatures: Iterable[Signature]) -> int:
         """Agrega varias firmas en una sola transacción. Devuelve cuántas eran nuevas."""
-        before = self.count()
+        before = self.count_local()
         with self._conn:
             self._conn.executemany(
-                "INSERT OR IGNORE INTO signatures (sha256, name, source) VALUES (?, ?, ?)",
+                "INSERT OR IGNORE INTO main.signatures (sha256, name, source) VALUES (?, ?, ?)",
                 ((s.sha256, s.name, s.source) for s in signatures),
             )
-        return self.count() - before
+        return self.count_local() - before
 
     def lookup(self, sha256: str) -> Signature | None:
+        """Busca primero en las firmas locales y después en el paquete descargado."""
         try:
             key = normalize_sha256(sha256)
         except InvalidSignatureError:
             return None
-        row = self._conn.execute(
-            "SELECT sha256, name, source FROM signatures WHERE sha256 = ?", (key,)
-        ).fetchone()
-        if row is None:
-            return None
-        return Signature(sha256=row[0], name=row[1], source=row[2])
+        schemas = ("main", PACKAGE_SCHEMA) if self._has_package else ("main",)
+        for schema in schemas:
+            row = self._conn.execute(
+                f"SELECT sha256, name, source FROM {schema}.signatures WHERE sha256 = ?", (key,)
+            ).fetchone()
+            if row is not None:
+                return Signature(sha256=row[0], name=row[1], source=row[2])
+        return None
+
+    def count_local(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) FROM main.signatures").fetchone()
+        return int(row[0])
+
+    def count_package(self) -> int:
+        if not self._has_package:
+            return 0
+        row = self._conn.execute(f"SELECT COUNT(*) FROM {PACKAGE_SCHEMA}.signatures").fetchone()
+        return int(row[0])
 
     def count(self) -> int:
-        row = self._conn.execute("SELECT COUNT(*) FROM signatures").fetchone()
-        return int(row[0])
+        """Total de firmas: locales + paquete (un hash repetido cuenta dos veces)."""
+        return self.count_local() + self.count_package()
+
+    def package_rules(self) -> dict[str, str]:
+        """Reglas YARA incluidas en el paquete descargado: ``{nombre: texto}``."""
+        if not self._has_package:
+            return {}
+        rows = self._conn.execute(f"SELECT name, source FROM {PACKAGE_SCHEMA}.yara_rules")
+        return {f"pkg_{name}": str(source) for name, source in rows}
+
+    def package_version(self) -> int | None:
+        row = self._conn.execute("SELECT version FROM signature_package WHERE id = 1").fetchone()
+        return int(row[0]) if row is not None and self._has_package else None
 
     def import_file(self, path: Path, source: str = "import") -> ImportResult:
         """Importa firmas desde un archivo de texto UTF-8.

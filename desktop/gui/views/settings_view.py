@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -23,16 +25,19 @@ from database.preferences import Preferences
 from gui.services import APP_NAME, APP_VERSION, AppServices
 from gui.widgets import common
 from gui.widgets.common import button_row, make_button, muted, page_header
+from updater.telemetry import new_install_id
 
 THEME_CHOICES = (("system", "Igual que Windows"), ("dark", "Oscuro"), ("light", "Claro"))
 
 
 class SettingsView(QWidget):
     preferences_saved = Signal(object)  # Preferences
+    update_requested = Signal()
 
     def __init__(self, services: AppServices) -> None:
         super().__init__()
         self._services = services
+        self._last_update_message = ""
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -112,6 +117,28 @@ class SettingsView(QWidget):
         )
         layout.addWidget(exclusions)
 
+        # --- actualizaciones y privacidad ---
+        updates = QGroupBox("Actualizaciones y privacidad")
+        box = QVBoxLayout(updates)
+        self.update_status = QLabel("")
+        self.update_status.setWordWrap(True)
+        box.addWidget(self.update_status)
+        self.update_button = make_button("Buscar actualizaciones")
+        self.update_button.clicked.connect(self.update_requested)
+        box.addLayout(button_row(self.update_button))
+        self.auto_update_check = QCheckBox("Buscar e instalar firmas nuevas automáticamente")
+        box.addWidget(self.auto_update_check)
+        self.telemetry_check = QCheckBox("Enviar estadísticas anónimas de uso (opcional)")
+        box.addWidget(self.telemetry_check)
+        box.addWidget(
+            muted(
+                "Si la activas, una vez al día se envía: versión de la app y de Windows, "
+                "versión de firmas y cuántos escaneos y amenazas hubo en 7 días, junto a un "
+                "identificador aleatorio. Nunca rutas, nombres de archivo ni datos personales."
+            )
+        )
+        layout.addWidget(updates)
+
         # --- acciones ---
         self.save_button = make_button("Guardar cambios", "primary")
         self.reset_button = make_button("Restablecer valores de fábrica")
@@ -151,12 +178,48 @@ class SettingsView(QWidget):
         self.threshold_spin.setEnabled(prefs.heuristics_enabled)
         self.exclusions_list.clear()
         self.exclusions_list.addItems(list(prefs.extra_exclusions))
+        self.auto_update_check.setChecked(prefs.auto_update)
+        self.telemetry_check.setChecked(prefs.telemetry_enabled)
+        self.refresh_update_info()
+
+    def refresh(self) -> None:
+        self.refresh_update_info()
+
+    def refresh_update_info(self, message: str | None = None) -> None:
+        """Muestra la versión de firmas instalada y el resultado de la última búsqueda.
+
+        El mensaje se recuerda: refrescar la pantalla no debe borrarlo.
+        """
+        if message is not None:
+            self._last_update_message = message
+        message = self._last_update_message
+        version = self._services.signature_package_version()
+        installed = f"versión {version}" if version is not None else "solo firmas incorporadas"
+        lines = [f"Firmas: {installed} · {self._services.signature_count()} en total."]
+        if not self._services.updates_configured:
+            lines.append("Actualizaciones no configuradas (falta FIREBASE_PROJECT_ID en .env).")
+            self.update_button.setEnabled(False)
+        if message:
+            lines.append(message)
+        self.update_status.setText("\n".join(lines))
+
+    def set_updating(self, running: bool) -> None:
+        self.update_button.setEnabled(not running and self._services.updates_configured)
+        self.update_button.setText("Buscando…" if running else "Buscar actualizaciones")
 
     def collect(self) -> Preferences:
         exclusions = tuple(
             self.exclusions_list.item(i).text() for i in range(self.exclusions_list.count())
         )
-        return Preferences(
+        current = self._services.preferences
+        telemetry = self.telemetry_check.isChecked()
+        # Se parte de las preferencias actuales: así se conservan los campos que no se
+        # ven en pantalla (identificador de telemetría, fecha del último envío...).
+        return dataclasses.replace(
+            current,
+            auto_update=self.auto_update_check.isChecked(),
+            telemetry_enabled=telemetry,
+            install_id=current.install_id or (new_install_id() if telemetry else ""),
             theme=str(self.theme_combo.currentData()),
             realtime_enabled=self.realtime_check.isChecked(),
             watch_processes=self.processes_check.isChecked(),

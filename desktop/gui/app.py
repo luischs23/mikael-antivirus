@@ -51,6 +51,7 @@ def run(settings: Settings | None = None, argv: Sequence[str] | None = None) -> 
         window.show()
     if services.preferences.realtime_enabled:
         window.set_protection(True)
+    window.start_background_tasks()  # firmas desde Firebase y telemetría (si está activada)
 
     try:
         return app.exec()

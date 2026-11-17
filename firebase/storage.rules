@@ -1,0 +1,42 @@
+rules_version = '2';
+
+// Reglas de Cloud Storage de Mikael Antivirus.
+//
+//  - signatures/  paquetes de firmas (.db): lectura pública, escritura solo admin.
+//  - installers/  instaladores de la app (.exe): lectura pública, escritura solo admin.
+//  - Todo lo demás: cerrado.
+//
+// Aunque alguien lograra subir un archivo, la app de escritorio solo instala paquetes
+// cuyo SHA-256 (y firma digital, si está configurada) coincide con lo publicado en
+// Firestore por un administrador.
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAdmin() {
+      return request.auth != null && request.auth.token.admin == true;
+    }
+
+    match /signatures/{fileName} {
+      allow read: if true;
+      allow create, update: if isAdmin()
+        && fileName.matches('^signatures-[0-9]+\\.db$')
+        && request.resource.size > 0
+        && request.resource.size <= 50 * 1024 * 1024;
+      allow delete: if isAdmin();
+    }
+
+    match /installers/{fileName} {
+      allow read: if true;
+      allow create, update: if isAdmin()
+        && fileName.matches('^MikaelAntivirus-[0-9A-Za-z._-]+\\.exe$')
+        && request.resource.size > 0
+        && request.resource.size <= 300 * 1024 * 1024;
+      allow delete: if isAdmin();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

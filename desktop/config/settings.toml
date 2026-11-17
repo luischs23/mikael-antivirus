@@ -70,6 +70,18 @@ scan_running_on_start = true
 quarantine_malicious = true
 terminate_malicious_processes = true
 
+[updates]
+# Actualizaciones de firmas desde Firebase. El proyecto se configura en desktop/.env
+# (FIREBASE_PROJECT_ID). Sin internet, la app sigue funcionando con las firmas locales.
+enabled = true
+# Cada cuántas horas buscar actualizaciones (UPDATE_CHECK_INTERVAL_HOURS en .env tiene prioridad).
+check_interval_hours = 6
+# Tamaño máximo aceptado para un paquete de firmas (MiB).
+max_package_mb = 50
+# Clave pública Ed25519 (base64) para verificar la FIRMA DIGITAL de los paquetes.
+# Vacía = solo se verifica el SHA-256. Se genera con: python main.py signatures keygen
+public_key = "86HCkjsyystsSgaH/ETF5jUzVfThg44KkTANQEtSZGM="
+
 [exclusions]
 # Carpetas o archivos que nunca se escanean. Admite variables: '%USERPROFILE%\Videos'
 paths = []

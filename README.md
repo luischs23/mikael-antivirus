@@ -3,9 +3,13 @@
 Antivirus para Windows con interfaz de escritorio (Python + PySide6) y página web oficial
 con panel de administración (Next.js + Firebase). Monorepo.
 
-> Estado: **Fase 6 completada**: detección por hash SHA-256, reglas YARA y heurística;
-> escaneo rápido, completo y personalizado; cuarentena cifrada; protección en tiempo real
-> de archivos y procesos; **interfaz gráfica** (PySide6) con bandeja del sistema; CLI.
+> Estado: **Fase 7 completada**: detección por hash SHA-256, reglas YARA y heurística;
+> escaneo rápido, completo y personalizado; cuarentena cifrada; protección en tiempo real;
+> interfaz gráfica con bandeja; **actualización de firmas desde Firebase** con verificación
+> de integridad y firma digital; CLI.
+>
+> **SQLite es la base principal** y todo funciona sin internet. Firebase es secundario:
+> distribuye actualizaciones y, más adelante, se encargará del panel web.
 
 ## Estructura
 
@@ -206,6 +210,44 @@ Detalles:
 - Limitación: es un programa de usuario, así que detecta un proceso **después** de que
   arranca (hasta 2 s). Bloquearlo *antes* de que se ejecute requiere un driver de kernel,
   como hacen los antivirus comerciales.
+
+### Actualización de firmas (Firebase)
+
+Configura el proyecto en `desktop/.env` (copia `desktop/.env.example`):
+
+```ini
+FIREBASE_PROJECT_ID=mikael-antivirus
+```
+
+```powershell
+python main.py update --check      # ¿hay versión nueva?
+python main.py update              # descargar, verificar e instalar
+python main.py update --rollback   # volver a la versión anterior
+```
+
+La GUI busca actualizaciones sola (cada 6 h) y tiene el botón **Configuración → Buscar
+actualizaciones**.
+
+Cómo se instala un paquete de forma segura:
+
+1. Se lee `signatures/latest` en Firestore: versión, URL, SHA-256, tamaño y firma.
+2. Se descarga **solo por HTTPS** a un archivo `.part`, con límite de tamaño.
+3. Se verifican el **tamaño**, el **SHA-256** y, si configuraste una clave pública, la
+   **firma digital Ed25519**.
+4. Se valida el contenido: SQLite íntegro, tablas, hashes válidos y reglas YARA que compilan.
+5. Se activa cambiando un puntero en la base principal **en una sola transacción**. La
+   versión anterior se conserva como respaldo para `--rollback`.
+
+Si cualquier paso falla, no cambia nada. Las firmas descargadas viven en
+`data/signatures/signatures-N.db`, **separadas** de tus datos (`data/mikael.db`: historial,
+cuarentena, preferencias y firmas propias), que nunca se reemplazan.
+
+Cómo publicar paquetes, desplegar las reglas de seguridad y configurar la firma digital:
+ver [firebase/README.md](firebase/README.md).
+
+**Telemetría:** es opcional y está **desactivada por defecto**. Se activa en Configuración y
+envía una vez al día solo cifras anónimas (versión, escaneos y amenazas de 7 días), nunca
+rutas ni datos personales.
 
 ### Exclusiones (`config/settings.toml`)
 

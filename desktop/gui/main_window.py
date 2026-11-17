@@ -6,7 +6,7 @@ del escaneo y de la protección en tiempo real. No contiene lógica de detecció
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Slot
+from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -37,7 +37,10 @@ from gui.views.settings_view import SettingsView
 from gui.widgets import common
 from gui.workers.realtime_service import RealtimeService
 from gui.workers.scan_worker import ScanController, ScanOutcome
+from gui.workers.task_runner import TaskRunner
 from protection.handler import ThreatAction, ThreatEvent, ThreatSource
+from updater.signature_updater import UpdateResult
+from updater.telemetry import send_report
 
 PAGES = (
     ("dashboard", "Panel"),
@@ -61,6 +64,11 @@ class MainWindow(QMainWindow):
 
         self.scan_controller = ScanController(self)
         self.realtime = RealtimeService(services, self)
+        self.update_runner = TaskRunner(self)
+        self.telemetry_runner = TaskRunner(self)
+        self._manual_update = False
+        self.update_timer = QTimer(self)
+        self.update_timer.timeout.connect(lambda: self.check_for_updates(manual=False))
 
         self.dashboard = DashboardView(services)
         self.scan_view = ScanView(services, self.scan_controller)
@@ -154,6 +162,10 @@ class MainWindow(QMainWindow):
         self.quarantine_view.changed.connect(self.dashboard.refresh)
         self.history_view.cleared.connect(self.dashboard.refresh)
         self.settings_view.preferences_saved.connect(self.apply_preferences)
+        self.settings_view.update_requested.connect(lambda: self.check_for_updates(manual=True))
+        self.update_runner.finished.connect(self._on_update_finished)
+        self.update_runner.failed.connect(self._on_update_failed)
+        self.telemetry_runner.finished.connect(self._on_telemetry_sent)
         self.realtime.state_changed.connect(self._on_protection_state)
         self.realtime.threat_detected.connect(self._on_realtime_threat)
         self.realtime.error.connect(
@@ -285,8 +297,73 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.quit()
 
+    # ------------------------------------------------------------------ Firebase (secundario)
+
+    def start_background_tasks(self, first_check_delay_ms: int = 60_000) -> None:
+        """Programa la búsqueda periódica de firmas y la telemetría (si están activas).
+
+        Se llama al arrancar la aplicación (no en las pruebas). La primera búsqueda se
+        retrasa un minuto para no competir con el arranque.
+        """
+        if self.services.updates_configured and self.services.preferences.auto_update:
+            hours = self.services.base_settings.update_interval_hours
+            self.update_timer.start(int(hours * 3600 * 1000))
+            QTimer.singleShot(first_check_delay_ms, lambda: self.check_for_updates(manual=False))
+        QTimer.singleShot(first_check_delay_ms, self.maybe_send_telemetry)
+
+    @Slot()
+    def check_for_updates(self, manual: bool = False) -> bool:
+        if not self.services.updates_configured:
+            if manual:
+                common.show_error(
+                    self, "Actualizaciones", "Falta configurar FIREBASE_PROJECT_ID en desktop/.env"
+                )
+            return False
+        if not manual and not self.services.preferences.auto_update:
+            return False
+        started = self.update_runner.start(self.services.run_signature_update)
+        if started:
+            self._manual_update = manual
+            self.settings_view.set_updating(True)
+        return started
+
+    @Slot(object)
+    def _on_update_finished(self, result: UpdateResult) -> None:
+        self.settings_view.set_updating(False)
+        if result.installed:
+            self.services.reload_signatures()
+            self.realtime.restart()  # que la protección use las firmas nuevas
+            self.notify("Firmas actualizadas", result.message)
+        self.settings_view.refresh_update_info(result.message)
+        self._refresh_visible()
+
+    @Slot(str)
+    def _on_update_failed(self, message: str) -> None:
+        self.settings_view.set_updating(False)
+        self.settings_view.refresh_update_info(f"No se pudo actualizar: {message}")
+        if self._manual_update:
+            common.show_error(self, "Actualizaciones", message)
+
+    @Slot()
+    def maybe_send_telemetry(self) -> bool:
+        if not self.services.telemetry_due():
+            return False
+        report = self.services.telemetry_report()
+        s = self.services.base_settings
+        return self.telemetry_runner.start(
+            lambda: send_report(report, s.firebase_project_id, s.firestore_url)
+        )
+
+    @Slot(object)
+    def _on_telemetry_sent(self, sent: object) -> None:
+        if sent is True:
+            self.services.mark_telemetry_sent()
+
     def shutdown(self) -> None:
         """Detiene todo de forma ordenada (escaneo en curso y tiempo real)."""
+        self.update_timer.stop()
+        self.update_runner.wait()
+        self.telemetry_runner.wait()
         self.scan_controller.cancel()
         self.scan_controller.wait()
         self.realtime.stop()

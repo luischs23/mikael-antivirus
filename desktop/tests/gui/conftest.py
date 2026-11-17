@@ -38,6 +38,12 @@ def gui_settings(tmp_path: Path) -> Settings:
         realtime_watch=(str(watched),),
         realtime_settle_seconds=0.2,
         realtime_scan_running_on_start=False,
+        # Nunca contactar el Firebase real desde las pruebas (las que lo necesitan usan
+        # el Firebase falso de tests/fake_firebase.py).
+        firebase_project_id="",
+        # Independiente de la clave pública real de settings.toml (las pruebas de firma
+        # digital configuran la suya).
+        update_public_key="",
     )
 
 

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import sqlite3
+import urllib.parse
 from collections.abc import Iterable, Sequence
 
 from config.settings import Settings
@@ -18,10 +20,11 @@ from engine.exclusions import ExclusionRules
 from engine.heuristics import HeuristicEngine
 from engine.scan_targets import ScanTarget, ScanType, full_scan_targets, quick_scan_targets
 from engine.scanner import ScanOptions
-from engine.signatures import SignatureLookup
+from engine.signatures import SignatureLookup, SignatureStore
 from engine.yara_engine import YaraEngine, YaraUnavailableError
 from protection.handler import ResponsePolicy
 from protection.realtime import RealtimeConfig, expand_watch_paths
+from updater.signature_updater import FirestoreReader, SignatureUpdater
 
 
 def split_exclusions(values: Iterable[str]) -> tuple[list[str], list[str]]:
@@ -74,10 +77,14 @@ def build_detection_engine(
     """Crea el motor con los módulos activados. Devuelve ``(motor, avisos)``."""
     warnings: list[str] = []
     yara_engine: YaraEngine | None = None
+    # Reglas YARA que vienen en el paquete de firmas descargado (si hay uno).
+    package_rules = signatures.package_rules() if isinstance(signatures, SignatureStore) else {}
     if settings.yara_enabled:
         try:
             yara_engine = YaraEngine.from_directory(
-                settings.yara_rules_dir, timeout=settings.yara_timeout
+                settings.yara_rules_dir,
+                timeout=settings.yara_timeout,
+                extra_sources=package_rules,
             )
         except YaraUnavailableError as exc:
             warnings.append(f"YARA desactivado: {exc}")
@@ -143,6 +150,29 @@ def targets_for(
     if scan_type is ScanType.FULL:
         return full_scan_targets(settings.include_removable)
     return [ScanTarget(p) for p in paths]
+
+
+def build_signature_updater(settings: Settings, conn: sqlite3.Connection) -> SignatureUpdater:
+    """Actualizador de firmas configurado desde ``.env`` y ``settings.toml``.
+
+    Raises:
+        UpdateError: si falta el ID del proyecto de Firebase.
+    """
+    reader = FirestoreReader(settings.firebase_project_id, settings.firestore_url)
+    # HTTP sin cifrar solo se permite contra el emulador local de Firebase.
+    is_emulator = urllib.parse.urlparse(settings.firestore_url).hostname in {
+        "127.0.0.1",
+        "localhost",
+    }
+    return SignatureUpdater(
+        conn,
+        settings.db_path,
+        reader,
+        document_path=settings.signatures_doc,
+        max_size=settings.update_max_size,
+        public_key=settings.update_public_key,
+        allow_insecure_local=is_emulator,
+    )
 
 
 def build_response_policy(settings: Settings, report_only: bool = False) -> ResponsePolicy:

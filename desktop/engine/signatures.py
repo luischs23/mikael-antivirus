@@ -1,0 +1,130 @@
+"""Firmas basadas en hash SHA-256, almacenadas en SQLite local."""
+
+from __future__ import annotations
+
+import logging
+import re
+import sqlite3
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+
+logger = logging.getLogger(__name__)
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_IMPORT_SEPARATOR = ";"
+
+
+class InvalidSignatureError(ValueError):
+    """El hash o el nombre de una firma no son válidos."""
+
+
+def normalize_sha256(value: str) -> str:
+    """Valida un SHA-256 y lo devuelve en minúsculas y sin espacios."""
+    normalized = value.strip().lower()
+    if not _SHA256_RE.fullmatch(normalized):
+        raise InvalidSignatureError(f"SHA-256 inválido: {value!r}")
+    return normalized
+
+
+@dataclass(frozen=True, slots=True)
+class Signature:
+    sha256: str
+    name: str
+    source: str = "local"
+
+    def __post_init__(self) -> None:
+        # frozen=True impide asignar normalmente; object.__setattr__ es la vía oficial
+        # para normalizar campos dentro de __post_init__.
+        object.__setattr__(self, "sha256", normalize_sha256(self.sha256))
+        name = self.name.strip()
+        if not name:
+            raise InvalidSignatureError("El nombre de la firma no puede estar vacío")
+        object.__setattr__(self, "name", name)
+
+
+class SignatureLookup(Protocol):
+    """Lo único que el motor de detección necesita: buscar un hash.
+
+    Usar un Protocol permite cambiar SQLite por otra fuente (o un doble de prueba)
+    sin tocar ``detection.py``.
+    """
+
+    def lookup(self, sha256: str) -> Signature | None: ...
+
+
+@dataclass(slots=True)
+class ImportResult:
+    added: int = 0
+    duplicates: int = 0
+    invalid_lines: list[int] = field(default_factory=list)
+
+
+class SignatureStore:
+    """Repositorio de firmas sobre una conexión SQLite ya inicializada."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def add(self, signature: Signature) -> bool:
+        """Agrega una firma. Devuelve ``False`` si el hash ya existía."""
+        with self._conn:  # transacción: commit automático o rollback si hay error
+            cursor = self._conn.execute(
+                "INSERT OR IGNORE INTO signatures (sha256, name, source) VALUES (?, ?, ?)",
+                (signature.sha256, signature.name, signature.source),
+            )
+        return cursor.rowcount == 1
+
+    def add_many(self, signatures: Iterable[Signature]) -> int:
+        """Agrega varias firmas en una sola transacción. Devuelve cuántas eran nuevas."""
+        before = self.count()
+        with self._conn:
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO signatures (sha256, name, source) VALUES (?, ?, ?)",
+                ((s.sha256, s.name, s.source) for s in signatures),
+            )
+        return self.count() - before
+
+    def lookup(self, sha256: str) -> Signature | None:
+        try:
+            key = normalize_sha256(sha256)
+        except InvalidSignatureError:
+            return None
+        row = self._conn.execute(
+            "SELECT sha256, name, source FROM signatures WHERE sha256 = ?", (key,)
+        ).fetchone()
+        if row is None:
+            return None
+        return Signature(sha256=row[0], name=row[1], source=row[2])
+
+    def count(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) FROM signatures").fetchone()
+        return int(row[0])
+
+    def import_file(self, path: Path, source: str = "import") -> ImportResult:
+        """Importa firmas desde un archivo de texto UTF-8.
+
+        Formato, una por línea: ``<sha256>;<nombre>``. Las líneas vacías y las que
+        empiezan por ``#`` se ignoran. Las líneas inválidas se reportan, no detienen
+        la importación.
+        """
+        result = ImportResult()
+        valid: list[Signature] = []
+        with path.open(encoding="utf-8") as fh:
+            for line_no, raw_line in enumerate(fh, start=1):
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                sha, sep, name = line.partition(_IMPORT_SEPARATOR)
+                try:
+                    if not sep:
+                        raise InvalidSignatureError("falta el separador ';'")
+                    valid.append(Signature(sha256=sha, name=name, source=source))
+                except InvalidSignatureError as exc:
+                    logger.warning("Línea %d inválida en %s: %s", line_no, path, exc)
+                    result.invalid_lines.append(line_no)
+
+        result.added = self.add_many(valid)
+        result.duplicates = len(valid) - result.added
+        return result

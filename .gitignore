@@ -1,0 +1,40 @@
+# --- Secretos y credenciales (NUNCA se suben) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+serviceAccount*.json
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Datos locales de la app de escritorio ---
+desktop/data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# --- Empaquetado ---
+desktop/build/dist/
+desktop/build/work/
+*.spec.bak
+
+# --- Web (Next.js) ---
+node_modules/
+.next/
+out/
+.vercel/
+
+# --- Editor / sistema ---
+.DS_Store
+Thumbs.db

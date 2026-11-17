@@ -1,0 +1,16 @@
+# Configuración de Mikael Antivirus (escritorio).
+# Las rutas relativas se resuelven desde la carpeta desktop/.
+
+[database]
+path = "data/mikael.db"
+
+[scan]
+# Tamaño del bloque de lectura al calcular hashes (KiB).
+chunk_size_kb = 1024
+# Archivos más grandes que esto se omiten (MiB). 0 = sin límite.
+max_file_size_mb = 512
+# Seguir enlaces simbólicos/junctions puede causar bucles; desactivado por defecto.
+follow_symlinks = false
+
+[logging]
+level = "WARNING"

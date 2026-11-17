@@ -72,6 +72,25 @@ service cloud.firestore {
         && data.threats_7d is int && data.threats_7d >= 0 && data.threats_7d <= 100000;
     }
 
+    // Formulario de contacto de la web (Fase 8). Mismos límites que web/lib/contact.ts.
+    match /contact_messages/{messageId} {
+      allow create: if isValidContactMessage(request.resource.data);
+      allow read, delete: if isAdmin();
+      allow update: if false;
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasOnly(['name', 'email', 'topic', 'message', 'created_at'])
+        && data.keys().hasAll(['name', 'email', 'topic', 'message', 'created_at'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.email is string && data.email.size() <= 120
+        && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$')
+        && data.topic in ['problema', 'falso-positivo', 'sugerencia', 'otro']
+        && data.message is string && data.message.size() >= 10 && data.message.size() <= 4000
+        // La fecha la pone el servidor: no se puede falsificar.
+        && data.created_at == request.time;
+    }
+
     // Todo lo demás: denegado.
     match /{document=**} {
       allow read, write: if false;

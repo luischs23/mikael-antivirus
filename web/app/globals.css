@@ -1,0 +1,118 @@
+@import "tailwindcss";
+
+/*
+  Identidad de Mikael Antivirus
+  - Claro por defecto ("blanco mineral" + tinta verde profunda); oscuro según el sistema.
+  - El verde es el mismo de la app de escritorio. Ámbar = sospechoso, rojo = malicioso.
+*/
+:root {
+  --paper: #f3f6f4;
+  --surface: #ffffff;
+  --ink: #14211d;
+  --ink-soft: #4b5c55;
+  --line: #c9d4ce;
+  --brand: #1f9d72;
+  --brand-strong: #157a58;
+  --brand-soft: #dcf0e7;
+  --on-brand: #ffffff;
+  --warn: #8f5b00; /* texto ámbar: oscuro para que se lea bien sobre claro */
+  --warn-fill: #e3a21a; /* relleno ámbar (barras): luminoso, no lleva texto encima */
+  --warn-soft: #fbefd6;
+  --danger: #b8283e;
+  --danger-soft: #fbe3e7;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0f1714;
+    --surface: #16201c;
+    --ink: #e5eee9;
+    --ink-soft: #a3b4ac;
+    --line: #2b3a34;
+    --brand: #3fb68b;
+    --brand-strong: #6fd0aa;
+    --brand-soft: #173a2e;
+    --on-brand: #06140e;
+    --warn: #f0b13d;
+    --warn-fill: #f0b13d;
+    --warn-soft: #3a2c10;
+    --danger: #f2687b;
+    --danger-soft: #3d1a21;
+  }
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-line: var(--line);
+  --color-brand: var(--brand);
+  --color-brand-strong: var(--brand-strong);
+  --color-brand-soft: var(--brand-soft);
+  --color-on-brand: var(--on-brand);
+  --color-warn: var(--warn);
+  --color-warn-fill: var(--warn-fill);
+  --color-warn-soft: var(--warn-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+
+  --font-display: var(--font-familjen);
+  --font-sans: var(--font-atkinson);
+  --font-mono: var(--font-jetbrains);
+}
+
+html {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans), system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  font-size: 1.0625rem; /* 17 px: Atkinson se lee mejor un poco más grande */
+  line-height: 1.6;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-display), system-ui, sans-serif;
+  color: var(--ink);
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+::selection {
+  background: var(--brand-soft);
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: 3px solid var(--brand);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* Enlaces dentro de texto corrido */
+.prose-link {
+  color: var(--brand-strong);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.prose-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

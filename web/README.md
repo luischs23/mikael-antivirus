@@ -8,6 +8,22 @@ Next.js 16 (App Router), TypeScript y Tailwind CSS 4. Se despliega en Vercel.
 | `/caracteristicas` | Escaneo, tiempo real, cuarentena y actualizaciones |
 | `/descargar` | Última versión publicada en Firestore (`releases/latest`), huella SHA-256 y cómo comprobarla |
 | `/soporte` | Preguntas frecuentes y formulario de contacto (Firestore `contact_messages`) |
+| `/admin` | **Panel de administración**: estadísticas, firmas, versiones y mensajes (solo administradores) |
+
+## Panel de administración (`/admin`)
+
+| Sección | Qué hace |
+|---------|----------|
+| Estadísticas | Instalaciones activas, escaneos y amenazas de 7 días, actividad diaria de 30 días y versiones en uso (telemetría opcional) |
+| Firmas | Publica un paquete creado con `build-package`: verifica SHA-256, tamaño, versión y firma digital, lo sube a Storage y actualiza `signatures/latest` |
+| Versiones | Sube el instalador `.exe`, calcula su SHA-256 y publica `releases/latest` (más su historial). `/descargar` lo muestra en alrededor de un minuto |
+| Mensajes | Mensajes del formulario de soporte: responder por correo o eliminar |
+
+**Seguridad:** el panel funciona en el navegador con Firebase Auth. Quién puede escribir lo
+deciden las reglas de `firebase/`, no este código: aunque alguien lo modificara, Firebase
+rechazaría la escritura. Por eso no hay ningún secreto en Vercel.
+
+Para crear el primer administrador, ver [firebase/README.md](../firebase/README.md).
 
 ## Desarrollo local
 

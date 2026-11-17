@@ -16,15 +16,34 @@ encargará del inicio de sesión del panel de administración y de la telemetrí
 | Ruta | Leer | Escribir |
 |------|------|----------|
 | Firestore `signatures/latest` | Cualquiera (la app de escritorio no inicia sesión) | Solo administradores. Valida formato, URL HTTPS y versión mayor que la actual |
-| Firestore `releases/*` | Cualquiera | Solo administradores |
+| Firestore `releases/*` | Cualquiera | Solo administradores; valida formato `1.2.3`, HTTPS y SHA-256 |
+| Firestore `admins/{uid}` | Solo el propio usuario (su documento) | Nadie desde la web; se crea en la consola |
+| Firestore `contact_messages/*` | Solo administradores | Cualquiera puede **crear**, con campos validados |
 | Firestore `telemetry/*` | Solo administradores | Cualquiera puede **crear**, con exactamente 6 campos anónimos validados; nadie puede modificar |
 | Storage `signatures/signatures-N.db` | Cualquiera | Solo administradores, como máximo 50 MB |
 | Storage `installers/MikaelAntivirus-*.exe` | Cualquiera | Solo administradores, como máximo 300 MB |
 | Todo lo demás | Nadie | Nadie |
 
-"Administrador" significa un usuario de Firebase Auth con el *custom claim* `admin: true`
-(se configura en la Fase 9). La consola web de Firebase no está sujeta a estas reglas,
-así que desde ella puedes publicar a mano mientras tanto.
+"Administrador" significa un usuario de Firebase Auth que tiene un documento
+`admins/{su UID}` en Firestore, o bien el *custom claim* `admin: true`. La consola web de
+Firebase no está sujeta a estas reglas, así que desde ella siempre puedes corregir datos a mano.
+
+## Crear tu cuenta de administrador (una sola vez)
+
+1. **Activar el inicio de sesión:** Firebase → **Authentication** → **Método de acceso**
+   → **Correo electrónico/contraseña** → Habilitar.
+2. **Crear la cuenta:** Authentication → **Usuarios** → **Agregar usuario**, con tu correo
+   y una contraseña larga. La web no tiene registro público: las cuentas solo se crean aquí.
+3. **Copiar el UID** de esa cuenta (columna "UID de usuario"). También puedes iniciar
+   sesión en `/admin`: si la cuenta aún no es administradora, el panel te muestra su UID.
+4. **Darle permisos:** Firestore → **Iniciar colección** con ID `admins` → ID del documento:
+   **pega el UID** → agrega un campo, por ejemplo `email` (string) con tu correo → Guardar.
+5. **Publicar las reglas** de esta carpeta (ver abajo). Al publicar `storage.rules`, la
+   consola puede pedir permiso para que Storage consulte Firestore: acéptalo, porque así
+   Storage sabe quién es administrador.
+6. Entra en `https://tu-sitio/admin` con esa cuenta.
+
+Para quitar el acceso a alguien, borra su documento en `admins/`.
 
 ## Desplegar las reglas
 
@@ -38,7 +57,13 @@ firebase deploy --only firestore:rules,storage
 También puedes copiar el contenido de `firestore.rules` y `storage.rules` en la consola de
 Firebase (Firestore → Reglas, y Storage → Reglas) y pulsar **Publicar**.
 
-## Publicar un paquete de firmas a mano (hasta que exista el panel)
+## Publicar un paquete de firmas
+
+**Con el panel** (recomendado): `/admin` → **Firmas** → eliges el `.db`, pegas lo que
+imprimió `build-package` y pulsas **Publicar paquete**. El panel comprueba el SHA-256, el
+tamaño, que la versión sea mayor y la firma digital antes de subir nada.
+
+**A mano**, desde la consola:
 
 1. Desde `desktop/`, crea el paquete:
    ```powershell

@@ -13,8 +13,14 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
 
+    // Mismo criterio que firestore.rules: custom claim admin, o documento admins/{uid}.
+    // Consultar Firestore desde Storage requiere aceptar un permiso la primera vez que
+    // se publican estas reglas (la consola lo pide).
     function isAdmin() {
-      return request.auth != null && request.auth.token.admin == true;
+      return request.auth != null && (
+        request.auth.token.admin == true
+        || firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid))
+      );
     }
 
     match /signatures/{fileName} {

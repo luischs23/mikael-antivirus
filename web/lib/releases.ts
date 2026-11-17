@@ -5,13 +5,13 @@ import { decodeFields, documentUrl, parseRelease, type Release } from "@/lib/fir
 /**
  * Última versión publicada del instalador (documento `releases/latest` de Firestore).
  *
- * Se cachea: Firestore se consulta como mucho una vez por hora y las visitas reciben la
- * página ya generada. Si Firebase no responde o aún no hay nada publicado, devuelve
- * `null` y la página lo explica en lugar de romperse.
+ * Se cachea con el perfil "minutes": Firestore se consulta como mucho una vez por minuto,
+ * así una versión publicada desde el panel aparece enseguida en la web. Si Firebase no
+ * responde o aún no hay nada publicado, devuelve `null` y la página lo explica.
  */
 export async function getLatestRelease(): Promise<Release | null> {
   "use cache";
-  cacheLife("hours");
+  cacheLife("minutes");
 
   const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
   if (!projectId) return null;

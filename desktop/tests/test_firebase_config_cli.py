@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -128,8 +129,13 @@ def test_send_report(firebase: FakeFirebase) -> None:
         "signatures_version",
         "scans_7d",
         "threats_7d",
+        "sent_at",
     }  # exactamente los campos que permiten las reglas de Firestore
     assert fields["scans_7d"] == {"integerValue": "5"}
+    stamp = fields["sent_at"]["timestampValue"]  # tipo timestamp, en UTC (sufijo Z)
+    assert stamp.endswith("Z")
+    sent = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    assert abs((datetime.now(UTC) - sent).total_seconds()) < 60
     assert len(fields["install_id"]["stringValue"]) == 32
 
 

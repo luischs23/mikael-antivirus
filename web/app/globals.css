@@ -20,6 +20,8 @@
   --warn-soft: #fbefd6;
   --danger: #b8283e;
   --danger-soft: #fbe3e7;
+  /* Relleno de gráficos (validado con el validador de dataviz contra la superficie). */
+  --chart: #1f9d72;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -38,6 +40,8 @@
     --warn-soft: #3a2c10;
     --danger: #f2687b;
     --danger-soft: #3d1a21;
+    /* #3fb68b no pasa la banda de luminosidad sobre fondo oscuro; este sí. */
+    --chart: #36a87f;
   }
 }
 
@@ -56,6 +60,7 @@
   --color-warn-soft: var(--warn-soft);
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
+  --color-chart: var(--chart);
 
   --font-display: var(--font-familjen);
   --font-sans: var(--font-atkinson);

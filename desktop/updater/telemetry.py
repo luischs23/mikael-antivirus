@@ -7,6 +7,7 @@ Solo se envía si el usuario la activa en Configuración. Contenido (y nada más
 * ``app_version``, ``os``: versión de la app y de Windows.
 * ``signatures_version``: versión del paquete de firmas instalado.
 * ``scans_7d``, ``threats_7d``: número de escaneos y amenazas de los últimos 7 días.
+* ``sent_at``: fecha y hora del envío (para agrupar las estadísticas por día).
 
 Nunca se envían rutas, nombres de archivo, hashes, IP de usuario ni datos personales.
 Las reglas de Firestore solo permiten CREAR documentos con exactamente estos campos.
@@ -22,7 +23,8 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from typing import Any, BinaryIO
 
 logger = logging.getLogger(__name__)
@@ -47,9 +49,15 @@ class TelemetryReport:
     signatures_version: int
     scans_7d: int
     threats_7d: int
+    # Momento del envío. Las reglas de Firestore exigen que esté a menos de 1 hora de
+    # la hora del servidor: así no se pueden inventar envíos "del pasado".
+    sent_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
 def _encode(value: object) -> dict[str, Any]:
+    if isinstance(value, datetime):
+        stamp = value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        return {"timestampValue": stamp}
     if isinstance(value, bool):
         return {"booleanValue": value}
     if isinstance(value, int):

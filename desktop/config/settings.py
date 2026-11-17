@@ -29,6 +29,12 @@ class Settings:
     include_removable: bool
     exclude_paths: tuple[str, ...]
     exclude_patterns: tuple[str, ...]
+    yara_enabled: bool
+    yara_rules_dir: Path
+    yara_timeout: int
+    heuristics_enabled: bool
+    heuristics_threshold: int
+    content_limit: int
     log_level: str
 
 
@@ -37,6 +43,12 @@ def _str_list(section: dict[str, Any], key: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise SettingsError(f"exclusions.{key} debe ser una lista de textos")
     return tuple(value)
+
+
+def _resolve(value: str) -> Path:
+    """Rutas relativas → relativas a ``desktop/``."""
+    path = Path(value)
+    return path if path.is_absolute() else DESKTOP_DIR / path
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -55,11 +67,23 @@ def load_settings(path: Path | None = None) -> Settings:
     quick_scan = raw.get("quick_scan", {})
     full_scan = raw.get("full_scan", {})
     exclusions = raw.get("exclusions", {})
+    yara_cfg = raw.get("yara", {})
+    heuristics_cfg = raw.get("heuristics", {})
+    detection_cfg = raw.get("detection", {})
     logging_cfg = raw.get("logging", {})
 
-    db_path = Path(database.get("path", "data/mikael.db"))
-    if not db_path.is_absolute():
-        db_path = DESKTOP_DIR / db_path
+    db_path = _resolve(database.get("path", "data/mikael.db"))
+    rules_dir = _resolve(yara_cfg.get("rules_dir", "database/rules"))
+
+    yara_timeout = int(yara_cfg.get("timeout_seconds", 10))
+    threshold = int(heuristics_cfg.get("threshold", 60))
+    content_mb = int(detection_cfg.get("content_limit_mb", 64))
+    if yara_timeout <= 0:
+        raise SettingsError("yara.timeout_seconds debe ser mayor que 0")
+    if threshold <= 0:
+        raise SettingsError("heuristics.threshold debe ser mayor que 0")
+    if content_mb <= 0:
+        raise SettingsError("detection.content_limit_mb debe ser mayor que 0")
 
     chunk_kb = int(scan.get("chunk_size_kb", 1024))
     max_mb = int(scan.get("max_file_size_mb", 512))
@@ -80,5 +104,11 @@ def load_settings(path: Path | None = None) -> Settings:
         include_removable=bool(full_scan.get("include_removable", False)),
         exclude_paths=_str_list(exclusions, "paths"),
         exclude_patterns=_str_list(exclusions, "patterns"),
+        yara_enabled=bool(yara_cfg.get("enabled", True)),
+        yara_rules_dir=rules_dir,
+        yara_timeout=yara_timeout,
+        heuristics_enabled=bool(heuristics_cfg.get("enabled", True)),
+        heuristics_threshold=threshold,
+        content_limit=content_mb * _MIB,
         log_level=str(logging_cfg.get("level", "WARNING")).upper(),
     )

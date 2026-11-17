@@ -23,6 +23,23 @@ max_file_size_mb = 64
 # Incluir memorias USB y discos extraíbles en el escaneo completo.
 include_removable = false
 
+[yara]
+enabled = true
+# Carpeta con reglas .yar/.yara (se excluye automáticamente de los escaneos).
+rules_dir = "database/rules"
+# Tiempo máximo de YARA por archivo (segundos).
+timeout_seconds = 10
+
+[heuristics]
+enabled = true
+# Puntos a partir de los cuales un archivo se marca como SOSPECHOSO.
+threshold = 60
+
+[detection]
+# YARA y la entropía necesitan el archivo en memoria: solo se aplican a archivos de
+# hasta este tamaño (MiB). Los más grandes pasan por hash + heurística de cabecera.
+content_limit_mb = 64
+
 [exclusions]
 # Carpetas o archivos que nunca se escanean. Admite variables: '%USERPROFILE%\Videos'
 paths = []

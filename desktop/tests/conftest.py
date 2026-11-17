@@ -11,9 +11,12 @@ import pytest
 from database.db import connect
 from engine.detection import DetectionEngine
 from engine.hash_analyzer import sha256_bytes
+from engine.heuristics import HeuristicEngine
 from engine.signatures import Signature, SignatureStore
+from engine.yara_engine import YaraEngine
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+RULES_DIR = Path(__file__).parent.parent / "database" / "rules"
 
 # El archivo de prueba EICAR, partido en dos para que este .py no sea detectado.
 _EICAR_PART_1 = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$"
@@ -44,6 +47,18 @@ def store(db_conn: sqlite3.Connection) -> SignatureStore:
 @pytest.fixture
 def engine(store: SignatureStore) -> DetectionEngine:
     return DetectionEngine(store, chunk_size=16)  # bloque pequeño para ejercitar el bucle
+
+
+@pytest.fixture
+def full_engine(store: SignatureStore) -> DetectionEngine:
+    """Motor completo: hash + reglas YARA de la app + heurística (entorno vacío para que
+    las rutas temporales reales del equipo no influyan en las pruebas)."""
+    return DetectionEngine(
+        store,
+        yara=YaraEngine.from_directory(RULES_DIR),
+        heuristics=HeuristicEngine(env={}),
+        chunk_size=16,
+    )
 
 
 @pytest.fixture

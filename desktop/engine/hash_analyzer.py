@@ -14,6 +14,7 @@ import errno
 import hashlib
 import os
 import sys
+from dataclasses import dataclass
 from enum import StrEnum
 
 DEFAULT_CHUNK_SIZE = 1024 * 1024  # 1 MiB
@@ -92,28 +93,68 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def sha256_file(path: str | os.PathLike[str], chunk_size: int = DEFAULT_CHUNK_SIZE) -> str:
-    """Calcula el SHA-256 de un archivo leyéndolo por bloques.
+DEFAULT_HEAD_SIZE = 64 * 1024  # 64 KiB: suficiente para cabeceras PE y "números mágicos"
+
+
+@dataclass(frozen=True, slots=True)
+class FileSample:
+    """Resultado de leer un archivo una sola vez.
+
+    * ``sha256``: hash del archivo completo.
+    * ``size``: bytes leídos.
+    * ``head``: los primeros ``head_size`` bytes (siempre disponibles).
+    * ``data``: el contenido completo, solo si ``size <= keep_limit``; si no, ``None``.
+    """
+
+    sha256: str
+    size: int
+    head: bytes
+    data: bytes | None
+
+
+def read_file_sample(
+    path: str | os.PathLike[str],
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    keep_limit: int = 0,
+    head_size: int = DEFAULT_HEAD_SIZE,
+) -> FileSample:
+    """Lee el archivo **una vez** por bloques: calcula el SHA-256 y conserva bytes.
+
+    Así YARA y la heurística no necesitan volver a abrir el archivo del disco.
 
     Raises:
-        ValueError: si ``chunk_size`` no es positivo.
+        ValueError: si ``chunk_size`` no es positivo o los límites son negativos.
         FileAccessError: si el archivo no se puede leer.
     """
     if chunk_size <= 0:
         raise ValueError("chunk_size debe ser mayor que 0")
+    if keep_limit < 0 or head_size < 0:
+        raise ValueError("keep_limit y head_size no pueden ser negativos")
 
     long_path = to_long_path(path)
     display_path = from_long_path(long_path)
     digest = hashlib.sha256()
     buffer = bytearray(chunk_size)
     view = memoryview(buffer)
+    kept = bytearray()
+    keeping = keep_limit > 0  # ¿seguimos guardando el archivo completo?
+    size = 0
 
     try:
         # Solo lectura y sin búfer adicional: Python abre con permisos de
         # compartición de lectura/escritura, así no bloqueamos a otros procesos.
         with open(long_path, "rb", buffering=0) as fh:
             while read := fh.readinto(view):
-                digest.update(view[:read])
+                chunk = view[:read]
+                digest.update(chunk)
+                size += read
+                if keeping:
+                    kept += chunk
+                    if len(kept) > keep_limit:  # demasiado grande: solo la cabecera
+                        keeping = False
+                        del kept[head_size:]
+                elif len(kept) < head_size:
+                    kept += chunk[: head_size - len(kept)]
     except OSError as exc:
         kind = classify_os_error(exc)
         # En Windows abrir una carpeta da PermissionError, no IsADirectoryError.
@@ -121,4 +162,16 @@ def sha256_file(path: str | os.PathLike[str], chunk_size: int = DEFAULT_CHUNK_SI
             kind = AccessErrorKind.NOT_A_FILE
         raise FileAccessError(display_path, kind, exc.strerror or str(exc)) from exc
 
-    return digest.hexdigest()
+    data = bytes(kept) if keeping else None
+    head = data[:head_size] if data is not None else bytes(kept[:head_size])
+    return FileSample(sha256=digest.hexdigest(), size=size, head=head, data=data)
+
+
+def sha256_file(path: str | os.PathLike[str], chunk_size: int = DEFAULT_CHUNK_SIZE) -> str:
+    """Calcula el SHA-256 de un archivo leyéndolo por bloques (sin guardar bytes).
+
+    Raises:
+        ValueError: si ``chunk_size`` no es positivo.
+        FileAccessError: si el archivo no se puede leer.
+    """
+    return read_file_sample(path, chunk_size, keep_limit=0, head_size=0).sha256

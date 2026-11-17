@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -7,10 +8,14 @@ import pytest
 from typer.testing import CliRunner
 
 import main
+from config.settings import load_settings
+from database.db import connect
+from engine.detection import DetectionEngine
 from engine.hash_analyzer import sha256_bytes
 from engine.scan_targets import ScanTarget
+from engine.signatures import SignatureStore
 from main import EXIT_CLEAN, EXIT_THREATS, app
-from tests.conftest import FAKE_MALWARE_BYTES, FIXTURES_DIR
+from tests.conftest import FAKE_MALWARE_BYTES, FIXTURES_DIR, RULES_DIR
 
 runner = CliRunner()
 
@@ -138,3 +143,57 @@ def test_quick_scan_without_targets_is_error(
     monkeypatch.setattr(main, "quick_scan_targets", lambda: [])
     result = runner.invoke(app, [*db_args, "quick-scan"])
     assert result.exit_code == 2
+
+
+# ------------------------------------------------------------------ Fase 3
+
+
+def test_scan_reports_suspicious_file(tmp_path: Path, db_args: list[str]) -> None:
+    folder = tmp_path / "descargas"
+    folder.mkdir()
+    (folder / "factura.pdf.exe").write_bytes(b"contenido inofensivo")
+    result = runner.invoke(app, [*db_args, "scan", str(folder)])
+    assert result.exit_code == EXIT_THREATS, result.output
+    assert "SOSPECHOSO" in result.output
+
+
+def test_scan_json_includes_verdict_and_engine(tmp_path: Path, db_args: list[str]) -> None:
+    f = tmp_path / "foto.jpg.exe"
+    f.write_bytes(b"x")
+    result = runner.invoke(app, [*db_args, "scan", "--json", str(f)])
+    data = json.loads(result.output)
+    threat = data["threats"][0]
+    assert threat["verdict"] == "suspicious"
+    assert threat["detections"][0]["engine"] == "heuristic"
+    assert threat["detections"][0]["name"] == "Heur.Name.DoubleExtension"
+
+
+def test_rules_folder_is_never_scanned(db_args: list[str]) -> None:
+    # Los .yar contienen las cadenas que buscan; sin la exclusión se detectarían.
+    result = runner.invoke(app, [*db_args, "scan", "--json", str(RULES_DIR)])
+    assert result.exit_code == EXIT_CLEAN, result.output
+    data = json.loads(result.output)
+    assert data["files_scanned"] == 0
+    assert data["excluded_count"] == 1
+
+
+def test_engines_can_be_disabled(tmp_path: Path, db_args: list[str]) -> None:
+    config = tmp_path / "settings.toml"
+    config.write_text("[yara]\nenabled = false\n[heuristics]\nenabled = false\n", encoding="utf-8")
+    f = tmp_path / "factura.pdf.exe"
+    f.write_bytes(b"x")
+    result = runner.invoke(app, ["--config", str(config), *db_args, "scan", str(f)])
+    assert result.exit_code == EXIT_CLEAN, result.output
+
+
+def test_build_detection_engine_reports_broken_rules(tmp_path: Path) -> None:
+    rules = tmp_path / "reglas"
+    rules.mkdir()
+    (rules / "rota.yar").write_text("rule {", encoding="utf-8")
+    settings = dataclasses.replace(load_settings(), yara_rules_dir=rules)
+    conn = connect(":memory:")
+    try:
+        engine = main.build_detection_engine(settings, SignatureStore(conn))
+    finally:
+        conn.close()
+    assert isinstance(engine, DetectionEngine)

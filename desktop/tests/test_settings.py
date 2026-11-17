@@ -17,6 +17,12 @@ def test_default_settings_load() -> None:
     assert s.estimate_total is True
     assert s.include_removable is False
     assert "?:\\pagefile.sys" in s.exclude_patterns
+    assert s.yara_enabled is True
+    assert s.yara_rules_dir == DESKTOP_DIR / "database" / "rules"
+    assert s.yara_timeout == 10
+    assert s.heuristics_enabled is True
+    assert s.heuristics_threshold == 60
+    assert s.content_limit == 64 * 1024 * 1024
 
 
 def test_default_exclusions_block_system_files() -> None:
@@ -57,6 +63,9 @@ def test_quick_scan_size_overrides_general(tmp_path: Path) -> None:
         "[scan]\nchunk_size_kb = 0\n",
         "[scan]\nmax_file_size_mb = -1\n",
         "[quick_scan]\nmax_file_size_mb = -1\n",
+        "[yara]\ntimeout_seconds = 0\n",
+        "[heuristics]\nthreshold = 0\n",
+        "[detection]\ncontent_limit_mb = 0\n",
         "[exclusions]\npaths = 'C:\\\\no-es-lista'\n",
         "[exclusions]\npatterns = [1, 2]\n",
         "esto no es toml = = =",

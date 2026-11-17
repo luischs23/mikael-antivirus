@@ -36,9 +36,10 @@ from rich.table import Table
 
 from config.settings import Settings, SettingsError, load_settings
 from database.db import DatabaseError, connect
-from engine.detection import DetectionEngine
+from engine.detection import DetectionEngine, Verdict
 from engine.exclusions import ExclusionRules
 from engine.hash_analyzer import FileAccessError, sha256_file
+from engine.heuristics import HeuristicEngine
 from engine.scan_targets import (
     ScanTarget,
     ScanType,
@@ -48,6 +49,7 @@ from engine.scan_targets import (
 )
 from engine.scanner import Scanner, ScanOptions, ScanPhase, ScanProgress, ScanReport
 from engine.signatures import InvalidSignatureError, Signature, SignatureStore
+from engine.yara_engine import YaraEngine, YaraUnavailableError
 
 EXIT_CLEAN = 0
 EXIT_THREATS = 1
@@ -55,6 +57,12 @@ EXIT_ERROR = 2
 EXIT_CANCELLED = 130
 
 PROGRESS_INTERVAL = 0.1  # segundos entre refrescos de la barra
+
+_VERDICT_LABELS = {
+    Verdict.MALICIOUS: "MALICIOSO",
+    Verdict.SUSPICIOUS: "SOSPECHOSO",
+    Verdict.CLEAN: "limpio",
+}
 
 app = typer.Typer(
     help="Mikael Antivirus - motor de detección (línea de comandos).",
@@ -110,6 +118,34 @@ def main(
 
 
 # --------------------------------------------------------------------------- escaneo
+
+
+def build_detection_engine(settings: Settings, signatures: SignatureStore) -> DetectionEngine:
+    """Crea el motor con los módulos activados en la configuración."""
+    yara_engine: YaraEngine | None = None
+    if settings.yara_enabled:
+        try:
+            yara_engine = YaraEngine.from_directory(
+                settings.yara_rules_dir, timeout=settings.yara_timeout
+            )
+        except YaraUnavailableError as exc:
+            err_console.print(f"[yellow]YARA desactivado:[/yellow] {exc}")
+        else:
+            for name, error in yara_engine.report.failed.items():
+                err_console.print(f"[yellow]Regla YARA '{name}' ignorada:[/yellow] {error}")
+    heuristics = (
+        HeuristicEngine(threshold=settings.heuristics_threshold)
+        if settings.heuristics_enabled
+        else None
+    )
+    return DetectionEngine(
+        signatures,
+        yara=yara_engine,
+        heuristics=heuristics,
+        chunk_size=settings.chunk_size,
+        content_limit=settings.content_limit,
+    )
+
 
 JsonOpt = Annotated[bool, typer.Option("--json", help="Salida en JSON (útil para scripts).")]
 IssuesOpt = Annotated[
@@ -180,12 +216,19 @@ def _format_bytes(size: int) -> str:
 
 def _print_report(report: ScanReport, show_issues: bool) -> None:
     if report.threats:
-        table = Table(title="Amenazas detectadas", title_style="bold red")
+        table = Table(title="Amenazas detectadas", title_style="bold red", show_lines=True)
         table.add_column("Archivo", overflow="fold")
-        table.add_column("Amenaza", style="red")
-        table.add_column("SHA-256", overflow="fold", style="dim")
+        table.add_column("Veredicto")
+        table.add_column("Detección", overflow="fold")
+        table.add_column("Motivo", overflow="fold", style="dim")
         for t in report.threats:
-            table.add_row(t.path, ", ".join(t.threat_names), t.sha256)
+            color = "red" if t.verdict is Verdict.MALICIOUS else "yellow"
+            table.add_row(
+                t.path,
+                f"[{color}]{_VERDICT_LABELS[t.verdict]}[/{color}]",
+                "\n".join(f"{d.threat_name} [dim]({d.engine})[/dim]" for d in t.detections),
+                "\n".join(d.details for d in t.detections),
+            )
         console.print(table)
 
     if show_issues and report.issues:
@@ -258,7 +301,9 @@ def _run_scan(
 
     extra_paths, extra_patterns = _split_excludes(exclude or [])
     exclusions = ExclusionRules.build(
-        paths=[*settings.exclude_paths, *extra_paths],
+        # Las reglas YARA contienen los textos que buscan: se excluyen para que el
+        # antivirus no se detecte a sí mismo.
+        paths=[*settings.exclude_paths, *extra_paths, str(settings.yara_rules_dir)],
         patterns=[*settings.exclude_patterns, *extra_patterns],
     )
     show_progress = not json_output
@@ -276,7 +321,7 @@ def _run_scan(
     # mientras dura el escaneo solo ese hilo la usa.
     conn = app_ctx.open_db(check_same_thread=False)
     try:
-        engine = DetectionEngine(SignatureStore(conn), chunk_size=settings.chunk_size)
+        engine = build_detection_engine(settings, SignatureStore(conn))
         scanner = Scanner(engine, options)
 
         if not show_progress:

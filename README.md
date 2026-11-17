@@ -3,8 +3,8 @@
 Antivirus para Windows con interfaz de escritorio (Python + PySide6) y página web oficial
 con panel de administración (Next.js + Firebase). Monorepo.
 
-> Estado: **Fase 2 completada**: motor con detección por hash SHA-256; escaneo rápido,
-> completo y personalizado con exclusiones y progreso; CLI.
+> Estado: **Fase 3 completada**: detección por hash SHA-256, reglas YARA y heurística;
+> escaneo rápido, completo y personalizado con exclusiones y progreso; CLI.
 
 ## Estructura
 
@@ -88,6 +88,39 @@ Códigos de salida de los escaneos: `0` limpio, `1` amenazas encontradas, `2` er
 Antes de escanear se **cuentan** los archivos (solo metadatos, es rápido) para mostrar un
 porcentaje real. Los enlaces simbólicos y *junctions* se omiten para evitar bucles.
 
+### Cómo decide el motor (veredictos)
+
+Cada archivo se lee **una sola vez** del disco y pasa por tres motores, de más certero a menos:
+
+| Motor | Qué hace | Veredicto posible |
+|-------|----------|-------------------|
+| **Hash** | Compara el SHA-256 con la base de firmas. Si coincide, no se ejecutan los demás | MALICIOSO |
+| **YARA** | Busca patrones definidos en `database/rules/*.yar` (detecta variantes) | MALICIOSO o SOSPECHOSO, según la regla |
+| **Heurística** | Suma puntos por indicios; con 60 o más → sospechoso | SOSPECHOSO |
+
+Indicios de la heurística:
+
+| Indicio | Puntos |
+|---------|-------:|
+| Carácter RTLO (invierte el texto) en el nombre | 70 |
+| Doble extensión (`factura.pdf.exe`) | 60 |
+| Ejecutable disfrazado (contenido PE con extensión `.jpg`, `.pdf`...) | 60 |
+| Muchos espacios antes de la extensión | 40 |
+| Ejecutable en Inicio automático | 35 |
+| Código PE con entropía ≥ 7.2 (cifrado/empaquetado) | 30 |
+| Ejecutable en la Papelera | 30 |
+| Ejecutable en `%TEMP%`, `Windows\Temp` o `Public` | 25 |
+| Sección PE escribible y ejecutable | 25 |
+| Punto de entrada PE anómalo | 25 |
+| Secciones de empaquetador (UPX, ASPack, Themida...) | 20 |
+| Cabeceras PE dañadas | 15 |
+
+YARA y la entropía necesitan el archivo en memoria, así que solo se aplican a archivos de
+hasta 64 MB (`[detection] content_limit_mb`). Los más grandes pasan por hash y por la
+heurística de nombre, ubicación y cabeceras.
+
+Puedes desactivar motores o ajustar el umbral en `config/settings.toml` (`[yara]`, `[heuristics]`).
+
 ### Exclusiones (`config/settings.toml`)
 
 ```toml
@@ -116,6 +149,18 @@ python main.py hash prueba\falso.exe                     # copia el hash
 python main.py signatures add <hash> "Test.Demo"
 python main.py scan prueba                               # -> AMENAZAS ENCONTRADAS
 ```
+
+### Probar YARA y la heurística a mano (con archivos inofensivos)
+
+```powershell
+mkdir prueba
+"hola" | Out-File prueba\factura.pdf.exe        # doble extensión → SOSPECHOSO (heurística)
+python main.py scan prueba
+```
+
+> Los archivos de prueba que crea `pytest` quedan en `%TEMP%\pytest-of-<usuario>` y el escaneo
+> rápido los detectará (son inofensivos, pero tienen nombres como `factura.pdf.exe`). Puedes
+> borrar esa carpeta sin problema.
 
 ## Pruebas y calidad
 

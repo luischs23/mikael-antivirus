@@ -1,4 +1,5 @@
-# Dependencias de ejecución de la app de escritorio (Fase 1).
-# Se irán agregando en cada fase: yara-python (F3), cryptography (F4),
-# watchdog + psutil (F5), PySide6 (F6), requests (F7).
+# Dependencias de ejecución de la app de escritorio.
+# Se irán agregando en cada fase: cryptography (F4), watchdog + psutil (F5),
+# PySide6 (F6), requests (F7).
 typer>=0.12,<1.0
+yara-python>=4.5,<5.0

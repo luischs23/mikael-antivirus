@@ -13,6 +13,7 @@ from engine.hash_analyzer import (
     FileAccessError,
     classify_os_error,
     from_long_path,
+    read_file_sample,
     sha256_bytes,
     sha256_file,
     to_long_path,
@@ -134,3 +135,63 @@ def test_sha256_file_path_longer_than_260_chars(tmp_path: Path) -> None:
         fh.write(b"abc")
     assert len(str(target)) > 260
     assert sha256_file(target) == ABC_SHA256
+
+
+# ------------------------------------------------------------------ read_file_sample
+
+
+def _write(tmp_path: Path, data: bytes) -> Path:
+    f = tmp_path / "muestra.bin"
+    f.write_bytes(data)
+    return f
+
+
+def test_sample_keeps_full_content_under_limit(tmp_path: Path) -> None:
+    data = bytes(range(256)) * 10  # 2560 bytes
+    sample = read_file_sample(_write(tmp_path, data), chunk_size=100, keep_limit=4096, head_size=16)
+    assert sample.sha256 == sha256_bytes(data)
+    assert sample.size == len(data)
+    assert sample.data == data
+    assert sample.head == data[:16]
+
+
+def test_sample_exact_limit_is_kept(tmp_path: Path) -> None:
+    data = b"x" * 1000
+    sample = read_file_sample(_write(tmp_path, data), chunk_size=64, keep_limit=1000)
+    assert sample.data == data
+
+
+def test_sample_drops_content_over_limit_but_keeps_head(tmp_path: Path) -> None:
+    data = bytes(range(256)) * 10
+    sample = read_file_sample(
+        _write(tmp_path, data), chunk_size=100, keep_limit=1000, head_size=300
+    )
+    assert sample.data is None
+    assert sample.head == data[:300]
+    assert sample.sha256 == sha256_bytes(data)  # el hash es del archivo completo
+    assert sample.size == len(data)
+
+
+def test_sample_without_keep_limit(tmp_path: Path) -> None:
+    data = b"abcdef" * 100
+    sample = read_file_sample(_write(tmp_path, data), chunk_size=7, keep_limit=0, head_size=10)
+    assert sample.data is None
+    assert sample.head == data[:10]
+
+
+def test_sample_head_larger_than_file(tmp_path: Path) -> None:
+    sample = read_file_sample(_write(tmp_path, b"abc"), keep_limit=0, head_size=1024)
+    assert sample.head == b"abc"
+
+
+def test_sample_empty_file(tmp_path: Path) -> None:
+    sample = read_file_sample(_write(tmp_path, b""), keep_limit=100)
+    assert sample.data == b""
+    assert sample.head == b""
+    assert sample.sha256 == EMPTY_SHA256
+
+
+@pytest.mark.parametrize(("keep", "head"), [(-1, 0), (0, -1)])
+def test_sample_rejects_negative_limits(tmp_path: Path, keep: int, head: int) -> None:
+    with pytest.raises(ValueError):
+        read_file_sample(_write(tmp_path, b"a"), keep_limit=keep, head_size=head)

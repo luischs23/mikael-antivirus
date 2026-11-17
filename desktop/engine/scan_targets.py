@@ -72,7 +72,7 @@ def _is_within(child: str, parent: str) -> bool:
     return child.startswith(parent + os.sep)
 
 
-def _expand_env(value: str, env: Mapping[str, str]) -> str | None:
+def expand_env(value: str, env: Mapping[str, str]) -> str | None:
     """Sustituye ``%VAR%`` sin distinguir mayúsculas. ``None`` si falta alguna variable."""
     lowered = {k.lower(): v for k, v in env.items()}
     parts = value.split("%")
@@ -129,7 +129,7 @@ def quick_scan_targets(
     environment = os.environ if env is None else env
     found: list[ScanTarget] = []
     for template, depth in QUICK_SCAN_LOCATIONS:
-        path = _expand_env(template, environment)
+        path = expand_env(template, environment)
         if path and is_dir(path):
             found.append(ScanTarget(path, depth))
     return normalize_targets(found)

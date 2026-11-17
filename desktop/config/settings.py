@@ -23,8 +23,20 @@ class Settings:
     db_path: Path
     chunk_size: int
     max_file_size: int | None
+    quick_max_file_size: int | None
     follow_symlinks: bool
+    estimate_total: bool
+    include_removable: bool
+    exclude_paths: tuple[str, ...]
+    exclude_patterns: tuple[str, ...]
     log_level: str
+
+
+def _str_list(section: dict[str, Any], key: str) -> tuple[str, ...]:
+    value = section.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise SettingsError(f"exclusions.{key} debe ser una lista de textos")
+    return tuple(value)
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -40,6 +52,9 @@ def load_settings(path: Path | None = None) -> Settings:
 
     database = raw.get("database", {})
     scan = raw.get("scan", {})
+    quick_scan = raw.get("quick_scan", {})
+    full_scan = raw.get("full_scan", {})
+    exclusions = raw.get("exclusions", {})
     logging_cfg = raw.get("logging", {})
 
     db_path = Path(database.get("path", "data/mikael.db"))
@@ -50,13 +65,20 @@ def load_settings(path: Path | None = None) -> Settings:
     max_mb = int(scan.get("max_file_size_mb", 512))
     if chunk_kb <= 0:
         raise SettingsError("scan.chunk_size_kb debe ser mayor que 0")
-    if max_mb < 0:
-        raise SettingsError("scan.max_file_size_mb no puede ser negativo")
+    quick_mb = int(quick_scan.get("max_file_size_mb", 0))
+    if max_mb < 0 or quick_mb < 0:
+        raise SettingsError("max_file_size_mb no puede ser negativo")
 
+    max_file_size = max_mb * _MIB if max_mb > 0 else None
     return Settings(
         db_path=db_path,
         chunk_size=chunk_kb * _KIB,
-        max_file_size=max_mb * _MIB if max_mb > 0 else None,
+        max_file_size=max_file_size,
+        quick_max_file_size=quick_mb * _MIB if quick_mb > 0 else max_file_size,
         follow_symlinks=bool(scan.get("follow_symlinks", False)),
+        estimate_total=bool(scan.get("estimate_total", True)),
+        include_removable=bool(full_scan.get("include_removable", False)),
+        exclude_paths=_str_list(exclusions, "paths"),
+        exclude_patterns=_str_list(exclusions, "patterns"),
         log_level=str(logging_cfg.get("level", "WARNING")).upper(),
     )

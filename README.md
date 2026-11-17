@@ -3,7 +3,8 @@
 Antivirus para Windows con interfaz de escritorio (Python + PySide6) y página web oficial
 con panel de administración (Next.js + Firebase). Monorepo.
 
-> Estado: **Fase 1 completada**: motor base con detección por hash SHA-256 y CLI.
+> Estado: **Fase 2 completada**: motor con detección por hash SHA-256; escaneo rápido,
+> completo y personalizado con exclusiones y progreso; CLI.
 
 ## Estructura
 
@@ -53,17 +54,53 @@ pip install -r requirements-dev.txt        # 3. dependencias (app + pruebas)
 
 ```powershell
 python main.py --help
-python main.py scan C:\Users\TuUsuario\Downloads      # escanear carpeta
+
+# Tipos de escaneo
+python main.py quick-scan                             # rápido: carpetas críticas (~1 min)
+python main.py full-scan                              # completo: todas las unidades fijas
+python main.py scan C:\Users\TuUsuario\Downloads      # personalizado
 python main.py scan archivo.exe otra\carpeta          # varios objetivos
+
+# Opciones comunes a los tres
 python main.py scan C:\ruta --show-issues             # ver omitidos/errores
-python main.py scan C:\ruta --json                    # salida JSON
+python main.py scan C:\ruta --json                    # salida JSON (para scripts)
+python main.py scan C:\ruta -x '*.iso' -x C:\ruta\juegos   # exclusiones extra
+python main.py full-scan --no-estimate                # empezar sin contar antes (sin %)
+
+# Utilidades
 python main.py hash archivo.exe                       # ver SHA-256
 python main.py signatures count                       # nº de firmas
 python main.py signatures add <sha256> "Nombre.Amenaza"
 python main.py signatures import firmas.txt           # formato: sha256;nombre
 ```
 
-Códigos de salida de `scan`: `0` limpio, `1` amenazas encontradas, `2` error de uso.
+Códigos de salida de los escaneos: `0` limpio, `1` amenazas encontradas, `2` error de uso,
+`130` cancelado con `Ctrl+C`. Al cancelar se muestra el informe parcial.
+
+### Qué revisa cada escaneo
+
+| Tipo | Ubicaciones | Límite de tamaño |
+|------|-------------|------------------|
+| **Rápido** | Descargas y Escritorio (2 niveles), `%TEMP%` y `Windows\Temp` (3 niveles), `AppData\Roaming` y `AppData\Local` (2 niveles), carpetas de Inicio (completas) | 64 MB |
+| **Completo** | Todas las unidades fijas (`C:\`, `D:\`...). Extraíbles opcionales; de red nunca | 512 MB |
+| **Personalizado** | Las rutas que indiques | 512 MB |
+
+Antes de escanear se **cuentan** los archivos (solo metadatos, es rápido) para mostrar un
+porcentaje real. Los enlaces simbólicos y *junctions* se omiten para evitar bucles.
+
+### Exclusiones (`config/settings.toml`)
+
+```toml
+[exclusions]
+paths = ['%USERPROFILE%\Videos', 'D:\Juegos']     # carpeta o archivo concretos
+patterns = ['*.iso', 'node_modules', '?:\pagefile.sys']
+```
+
+- Patrón **sin** `\` ni `:` → se compara con el **nombre** (`*.iso`, `node_modules`).
+- Patrón **con** `\` o `:` → se compara con la **ruta completa** (`?:\pagefile.sys`).
+- Una carpeta excluida no se recorre (ahorra tiempo). En Windows no importan las mayúsculas.
+- Por defecto se excluyen `pagefile.sys`, `hiberfil.sys`, `swapfile.sys` y
+  `System Volume Information`, que Windows mantiene siempre bloqueados.
 
 La base de datos se crea automáticamente en `desktop/data/mikael.db` (configurable en
 `config/settings.toml` o con `--db`). Trae incorporada la firma de prueba EICAR.

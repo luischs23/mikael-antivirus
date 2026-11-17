@@ -20,16 +20,19 @@ class DatabaseError(Exception):
     """No se pudo abrir o inicializar la base de datos."""
 
 
-def connect(db_path: str | Path) -> sqlite3.Connection:
+def connect(db_path: str | Path, *, check_same_thread: bool = True) -> sqlite3.Connection:
     """Abre (o crea) la base de datos y garantiza que el esquema exista.
 
     ``db_path`` puede ser ``":memory:"`` para pruebas.
+
+    ``check_same_thread=False`` permite crear la conexión en un hilo y usarla en otro
+    (p. ej. un hilo de escaneo). Es seguro solo si un único hilo la usa a la vez.
     """
     is_memory = str(db_path) == MEMORY_DB
     try:
         if not is_memory:
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(db_path)
+        conn = sqlite3.connect(db_path, check_same_thread=check_same_thread)
     except (OSError, sqlite3.Error) as exc:
         raise DatabaseError(f"No se pudo abrir la base de datos {db_path}: {exc}") from exc
 

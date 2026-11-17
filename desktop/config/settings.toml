@@ -1,5 +1,6 @@
 # Configuración de Mikael Antivirus (escritorio).
 # Las rutas relativas se resuelven desde la carpeta desktop/.
+# Usa comillas simples ('...') para rutas de Windows: así "\" no necesita escaparse.
 
 [database]
 path = "data/mikael.db"
@@ -11,6 +12,32 @@ chunk_size_kb = 1024
 max_file_size_mb = 512
 # Seguir enlaces simbólicos/junctions puede causar bucles; desactivado por defecto.
 follow_symlinks = false
+# Contar archivos antes de escanear para mostrar porcentaje real.
+estimate_total = true
+
+[quick_scan]
+# Límite de tamaño propio del escaneo rápido (MiB). 0 = usar el de [scan].
+max_file_size_mb = 64
+
+[full_scan]
+# Incluir memorias USB y discos extraíbles en el escaneo completo.
+include_removable = false
+
+[exclusions]
+# Carpetas o archivos que nunca se escanean. Admite variables: '%USERPROFILE%\Videos'
+paths = []
+# Patrones con comodines (* ? [abc]).
+#  - Sin "\" ni ":"  -> se comparan con el NOMBRE:      '*.iso', 'node_modules'
+#  - Con "\" o ":"   -> se comparan con la RUTA COMPLETA: '?:\pagefile.sys'
+patterns = [
+    # Archivos del sistema siempre bloqueados por Windows (darían error "locked").
+    '?:\pagefile.sys',
+    '?:\hiberfil.sys',
+    '?:\swapfile.sys',
+    '?:\DumpStack.log.tmp',
+    # Puntos de restauración: solo accesibles por SYSTEM.
+    '?:\System Volume Information',
+]
 
 [logging]
 level = "WARNING"

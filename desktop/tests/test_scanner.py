@@ -11,8 +11,10 @@ import pytest
 
 from engine import hash_analyzer
 from engine.detection import DetectionEngine
+from engine.exclusions import ExclusionRules
 from engine.hash_analyzer import to_long_path
-from engine.scanner import IssueKind, Scanner, ScanOptions, ScanProgress
+from engine.scan_targets import ScanTarget, ScanType
+from engine.scanner import IssueKind, Scanner, ScanOptions, ScanPhase, ScanProgress
 from tests.conftest import FAKE_MALWARE_BYTES, FAKE_MALWARE_NAME
 
 
@@ -109,8 +111,127 @@ def test_unreadable_directory_does_not_stop_scan(
 def test_progress_callback(engine: DetectionEngine, tree: Path) -> None:
     events: list[ScanProgress] = []
     Scanner(engine).scan([tree], on_progress=events.append)
-    assert [e.files_scanned for e in events] == [1, 2, 3, 4]
+    assert [e.files_done for e in events] == [1, 2, 3, 4]
+    assert {e.phase for e in events} == {ScanPhase.SCANNING}
     assert events[-1].threats_found == 1
+    assert events[-1].files_total is None  # sin estimate_total no hay total
+    assert events[-1].percent is None
+
+
+def test_progress_with_estimate_reaches_100_percent(engine: DetectionEngine, tree: Path) -> None:
+    events: list[ScanProgress] = []
+    report = Scanner(engine, ScanOptions(estimate_total=True)).scan(
+        [tree], on_progress=events.append
+    )
+    phases = [e.phase for e in events]
+    # Primero todas las de conteo, luego todas las de escaneo.
+    assert phases == [ScanPhase.COUNTING] * 4 + [ScanPhase.SCANNING] * 4
+    assert events[3].files_total == 4
+    scanning = events[4:]
+    assert all(e.files_total == 4 for e in scanning)
+    assert scanning[-1].percent == pytest.approx(100.0)
+    assert scanning[-1].bytes_done == scanning[-1].bytes_total == report.bytes_processed
+    assert report.files_total == 4
+
+
+def test_progress_interval_throttles_but_flushes_last(engine: DetectionEngine, tree: Path) -> None:
+    events: list[ScanProgress] = []
+    Scanner(engine, ScanOptions(progress_interval=3600)).scan([tree], on_progress=events.append)
+    # El primero se envía de inmediato; el último se garantiza con flush().
+    assert [e.files_done for e in events] == [1, 4]
+
+
+def test_bytes_processed(engine: DetectionEngine, tree: Path) -> None:
+    report = Scanner(engine).scan([tree])
+    expected = sum(p.stat().st_size for p in tree.rglob("*") if p.is_file())
+    assert report.bytes_processed == expected
+
+
+def test_cancel_during_counting(engine: DetectionEngine, tree: Path) -> None:
+    cancel = threading.Event()
+
+    def stop(p: ScanProgress) -> None:
+        if p.phase is ScanPhase.COUNTING:
+            cancel.set()
+
+    report = Scanner(engine, ScanOptions(estimate_total=True)).scan(
+        [tree], on_progress=stop, cancel=cancel
+    )
+    assert report.cancelled
+    assert report.files_scanned == 0
+
+
+# ------------------------------------------------------------------ exclusiones
+
+
+def test_excluded_folder_is_pruned(
+    engine: DetectionEngine, tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    visited: list[str] = []
+    real_scandir = os.scandir
+
+    def spy_scandir(path: Any) -> Any:
+        visited.append(str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", spy_scandir)
+    rules = ExclusionRules.build(paths=[str(tree / "docs")])
+    report = Scanner(engine, ScanOptions(exclusions=rules)).scan([tree])
+    assert report.files_scanned == 1  # solo a.txt
+    assert report.threats == []
+    assert report.excluded_count == 1  # la carpeta, no cada archivo
+    assert not any(v.endswith("docs") or "sub" in v for v in visited)  # no entró
+
+
+def test_excluded_by_pattern(engine: DetectionEngine, tree: Path) -> None:
+    rules = ExclusionRules.build(patterns=["*.exe"])
+    report = Scanner(engine, ScanOptions(exclusions=rules)).scan([tree])
+    assert report.files_scanned == 3
+    assert report.threats == []
+    assert report.excluded_count == 1
+
+
+def test_excluded_target_itself(engine: DetectionEngine, tree: Path) -> None:
+    rules = ExclusionRules.build(paths=[str(tree)])
+    report = Scanner(engine, ScanOptions(exclusions=rules)).scan([tree])
+    assert report.files_scanned == 0
+    assert report.excluded_count == 1
+
+
+def test_estimate_respects_exclusions(engine: DetectionEngine, tree: Path) -> None:
+    rules = ExclusionRules.build(patterns=["*.txt"])
+    report = Scanner(engine, ScanOptions(exclusions=rules, estimate_total=True)).scan([tree])
+    assert report.files_total == 1
+    assert report.files_scanned == 1
+    assert report.excluded_count == 3  # contados una sola vez, no en el conteo previo
+
+
+# ------------------------------------------------------------------ profundidad y solapes
+
+
+@pytest.mark.parametrize(("depth", "expected"), [(0, 1), (1, 2), (2, 4), (None, 4)])
+def test_max_depth(engine: DetectionEngine, tree: Path, depth: int | None, expected: int) -> None:
+    report = Scanner(engine).scan([ScanTarget(str(tree), depth)])
+    assert report.files_scanned == expected
+
+
+def test_nested_target_under_unlimited_is_dropped(engine: DetectionEngine, tree: Path) -> None:
+    report = Scanner(engine).scan([tree, tree / "docs", str(tree).upper()])
+    assert report.files_scanned == 4
+    assert len(report.targets) == 1
+
+
+def test_overlapping_targets_do_not_scan_twice(engine: DetectionEngine, tree: Path) -> None:
+    targets = [ScanTarget(str(tree), 2), ScanTarget(str(tree / "docs"))]
+    report = Scanner(engine).scan(targets)
+    assert len(report.targets) == 2
+    assert report.files_scanned == 4
+    assert len(report.threats) == 1
+
+
+def test_scan_type_is_recorded(engine: DetectionEngine, tree: Path) -> None:
+    report = Scanner(engine).scan([tree], scan_type=ScanType.QUICK)
+    assert report.scan_type is ScanType.QUICK
 
 
 def test_cancel_stops_scan(engine: DetectionEngine, tree: Path) -> None:

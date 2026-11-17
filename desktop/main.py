@@ -1,36 +1,60 @@
 """CLI de Mikael Antivirus.
 
 Uso (desde la carpeta desktop/):
-    python main.py scan RUTA [RUTA ...]
+    python main.py quick-scan                 # carpetas críticas
+    python main.py full-scan                  # todas las unidades fijas
+    python main.py scan RUTA [RUTA ...]       # personalizado
     python main.py hash ARCHIVO
     python main.py signatures count | add | import
 
-Códigos de salida de ``scan``: 0 = limpio, 1 = amenazas encontradas, 2 = error de uso.
+Códigos de salida de los escaneos: 0 = limpio, 1 = amenazas, 2 = error de uso,
+130 = cancelado con Ctrl+C.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import sqlite3
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 from rich.console import Console
+from rich.progress import (
+    BarColumn,
+    Progress,
+    SpinnerColumn,
+    TaskProgressColumn,
+    TextColumn,
+    TimeElapsedColumn,
+)
 from rich.table import Table
 
 from config.settings import Settings, SettingsError, load_settings
 from database.db import DatabaseError, connect
 from engine.detection import DetectionEngine
+from engine.exclusions import ExclusionRules
 from engine.hash_analyzer import FileAccessError, sha256_file
-from engine.scanner import Scanner, ScanOptions, ScanProgress, ScanReport
+from engine.scan_targets import (
+    ScanTarget,
+    ScanType,
+    custom_scan_targets,
+    full_scan_targets,
+    quick_scan_targets,
+)
+from engine.scanner import Scanner, ScanOptions, ScanPhase, ScanProgress, ScanReport
 from engine.signatures import InvalidSignatureError, Signature, SignatureStore
 
 EXIT_CLEAN = 0
 EXIT_THREATS = 1
 EXIT_ERROR = 2
+EXIT_CANCELLED = 130
+
+PROGRESS_INTERVAL = 0.1  # segundos entre refrescos de la barra
 
 app = typer.Typer(
     help="Mikael Antivirus - motor de detección (línea de comandos).",
@@ -48,9 +72,9 @@ err_console = Console(stderr=True)
 class AppContext:
     settings: Settings
 
-    def open_db(self) -> sqlite3.Connection:
+    def open_db(self, *, check_same_thread: bool = True) -> sqlite3.Connection:
         try:
-            return connect(self.settings.db_path)
+            return connect(self.settings.db_path, check_same_thread=check_same_thread)
         except DatabaseError as exc:
             err_console.print(f"[red]Error:[/red] {exc}")
             raise typer.Exit(EXIT_ERROR) from exc
@@ -77,13 +101,7 @@ def main(
         err_console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(EXIT_ERROR) from exc
     if db is not None:
-        settings = Settings(
-            db_path=db,
-            chunk_size=settings.chunk_size,
-            max_file_size=settings.max_file_size,
-            follow_symlinks=settings.follow_symlinks,
-            log_level=settings.log_level,
-        )
+        settings = dataclasses.replace(settings, db_path=db)
     logging.basicConfig(
         level=logging.DEBUG if verbose else settings.log_level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -91,16 +109,47 @@ def main(
     ctx.obj = AppContext(settings=settings)
 
 
-# --------------------------------------------------------------------------- scan
+# --------------------------------------------------------------------------- escaneo
+
+JsonOpt = Annotated[bool, typer.Option("--json", help="Salida en JSON (útil para scripts).")]
+IssuesOpt = Annotated[
+    bool, typer.Option("--show-issues", help="Listar archivos omitidos o con error.")
+]
+ExcludeOpt = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--exclude",
+        "-x",
+        help="Ruta o patrón a excluir (repetible): -x '*.iso' -x C:\\Juegos",
+    ),
+]
+NoEstimateOpt = Annotated[
+    bool,
+    typer.Option("--no-estimate", help="No contar archivos antes (empieza antes, sin %)."),
+]
+
+
+def _split_excludes(values: list[str]) -> tuple[list[str], list[str]]:
+    """Separa ``--exclude`` en rutas existentes y patrones."""
+    paths: list[str] = []
+    patterns: list[str] = []
+    for value in values:
+        has_wildcard = any(ch in value for ch in "*?[")
+        (patterns if has_wildcard or not Path(value).exists() else paths).append(value)
+    return paths, patterns
 
 
 def _report_to_dict(report: ScanReport) -> dict[str, Any]:
     return {
+        "scan_type": report.scan_type.value,
         "targets": report.targets,
         "started_at": report.started_at.isoformat(),
         "finished_at": report.finished_at.isoformat() if report.finished_at else None,
         "duration_seconds": round(report.duration_seconds, 3),
+        "files_total": report.files_total,
         "files_scanned": report.files_scanned,
+        "bytes_processed": report.bytes_processed,
+        "excluded_count": report.excluded_count,
         "cancelled": report.cancelled,
         "threats": [
             {
@@ -118,6 +167,15 @@ def _report_to_dict(report: ScanReport) -> dict[str, Any]:
             {"path": i.path, "kind": i.kind.value, "message": i.message} for i in report.issues
         ],
     }
+
+
+def _format_bytes(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024:
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} TB"
 
 
 def _print_report(report: ScanReport, show_issues: bool) -> None:
@@ -143,12 +201,133 @@ def _print_report(report: ScanReport, show_issues: bool) -> None:
     if report.cancelled:
         status += " [yellow](cancelado)[/]"
     console.print(
-        f"\n{status}  archivos analizados: {report.files_scanned}  "
-        f"amenazas: {len(report.threats)}  errores: {len(report.errors)}  "
-        f"omitidos: {len(report.skipped)}  tiempo: {report.duration_seconds:.2f}s"
+        f"\n{status}  archivos analizados: {report.files_scanned} "
+        f"({_format_bytes(report.bytes_processed)})  amenazas: {len(report.threats)}  "
+        f"errores: {len(report.errors)}  omitidos: {len(report.skipped)}  "
+        f"excluidos: {report.excluded_count}  tiempo: {report.duration_seconds:.2f}s"
     )
     if report.issues and not show_issues:
         console.print("[dim]Usa --show-issues para ver los archivos omitidos o con error.[/dim]")
+
+
+def _run_in_thread(
+    scanner: Scanner,
+    targets: list[ScanTarget],
+    scan_type: ScanType,
+    on_progress: Any,
+) -> ScanReport:
+    """Ejecuta el escaneo en un hilo; Ctrl+C pide cancelación y espera el informe parcial."""
+    cancel = threading.Event()
+    result: list[ScanReport] = []
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            result.append(scanner.scan(targets, on_progress, cancel, scan_type))
+        except BaseException as exc:  # se re-lanza en el hilo principal
+            errors.append(exc)
+
+    thread = threading.Thread(target=worker, name="scan-worker", daemon=True)
+    thread.start()
+    try:
+        while thread.is_alive():
+            thread.join(timeout=0.2)
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Cancelando... (esperando a que termine el archivo actual)[/]")
+        cancel.set()
+        thread.join()
+    if errors:
+        raise errors[0]
+    return result[0]
+
+
+def _run_scan(
+    ctx: typer.Context,
+    targets: list[ScanTarget],
+    scan_type: ScanType,
+    json_output: bool,
+    show_issues: bool,
+    exclude: list[str] | None,
+    no_estimate: bool,
+) -> None:
+    app_ctx = _ctx(ctx)
+    settings = app_ctx.settings
+    if not targets:
+        err_console.print("[yellow]No hay carpetas que escanear en este equipo.[/yellow]")
+        raise typer.Exit(EXIT_ERROR)
+
+    extra_paths, extra_patterns = _split_excludes(exclude or [])
+    exclusions = ExclusionRules.build(
+        paths=[*settings.exclude_paths, *extra_paths],
+        patterns=[*settings.exclude_patterns, *extra_patterns],
+    )
+    show_progress = not json_output
+    options = ScanOptions(
+        max_file_size=(
+            settings.quick_max_file_size if scan_type is ScanType.QUICK else settings.max_file_size
+        ),
+        follow_symlinks=settings.follow_symlinks,
+        exclusions=exclusions,
+        estimate_total=settings.estimate_total and not no_estimate and show_progress,
+        progress_interval=PROGRESS_INTERVAL,
+    )
+
+    # La conexión se crea aquí pero la usa el hilo del escaneo. Es seguro porque
+    # mientras dura el escaneo solo ese hilo la usa.
+    conn = app_ctx.open_db(check_same_thread=False)
+    try:
+        engine = DetectionEngine(SignatureStore(conn), chunk_size=settings.chunk_size)
+        scanner = Scanner(engine, options)
+
+        if not show_progress:
+            report = scanner.scan(targets, scan_type=scan_type)
+            console.print_json(json.dumps(_report_to_dict(report), ensure_ascii=False))
+        else:
+            console.print(
+                f"[bold]Escaneo {scan_type.value}[/bold] de {len(targets)} ubicación(es):"
+            )
+            for t in targets:
+                depth = "" if t.max_depth is None else f" [dim](profundidad {t.max_depth})[/dim]"
+                console.print(f"  • {t.path}{depth}")
+
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("{task.description}"),
+                BarColumn(),
+                TaskProgressColumn(),
+                TimeElapsedColumn(),
+                TextColumn("[dim]{task.fields[path]}"),
+                console=console,
+                transient=True,
+            ) as progress:
+                task = progress.add_task("Preparando", total=None, path="")
+
+                def on_progress(p: ScanProgress) -> None:
+                    path = p.current_path[-50:]
+                    if p.phase is ScanPhase.COUNTING:
+                        progress.update(
+                            task, description=f"Contando archivos: {p.files_total}", path=path
+                        )
+                        return
+                    total = f"/{p.files_total}" if p.files_total is not None else ""
+                    percent = p.percent
+                    progress.update(
+                        task,
+                        description=f"Escaneando {p.files_done}{total} · amenazas: "
+                        f"{p.threats_found}",
+                        total=100 if percent is not None else None,
+                        completed=percent or 0,
+                        path=path,
+                    )
+
+                report = _run_in_thread(scanner, targets, scan_type, on_progress)
+            _print_report(report, show_issues)
+    finally:
+        conn.close()
+
+    if report.cancelled:
+        raise typer.Exit(EXIT_CANCELLED)
+    raise typer.Exit(EXIT_THREATS if report.threats else EXIT_CLEAN)
 
 
 @app.command()
@@ -157,45 +336,48 @@ def scan(
     paths: Annotated[
         list[Path], typer.Argument(exists=True, help="Archivos o carpetas a escanear.")
     ],
-    json_output: Annotated[
-        bool, typer.Option("--json", help="Salida en JSON (útil para scripts).")
-    ] = False,
-    show_issues: Annotated[
-        bool, typer.Option("--show-issues", help="Listar archivos omitidos o con error.")
-    ] = False,
+    json_output: JsonOpt = False,
+    show_issues: IssuesOpt = False,
+    exclude: ExcludeOpt = None,
+    no_estimate: NoEstimateOpt = False,
 ) -> None:
-    """Escanea uno o varios archivos o carpetas."""
-    app_ctx = _ctx(ctx)
-    settings = app_ctx.settings
-    conn = app_ctx.open_db()
-    try:
-        engine = DetectionEngine(SignatureStore(conn), chunk_size=settings.chunk_size)
-        scanner = Scanner(
-            engine,
-            ScanOptions(
-                max_file_size=settings.max_file_size,
-                follow_symlinks=settings.follow_symlinks,
-            ),
-        )
+    """Escaneo personalizado de uno o varios archivos o carpetas."""
+    _run_scan(
+        ctx,
+        custom_scan_targets(paths),
+        ScanType.CUSTOM,
+        json_output,
+        show_issues,
+        exclude,
+        no_estimate,
+    )
 
-        if json_output:
-            report = scanner.scan(paths)
-            console.print_json(json.dumps(_report_to_dict(report), ensure_ascii=False))
-        else:
-            with console.status("Escaneando...") as status:
 
-                def on_progress(p: ScanProgress) -> None:
-                    status.update(
-                        f"Escaneando... {p.files_scanned} archivos, "
-                        f"{p.threats_found} amenazas  [dim]{p.current_path[-70:]}[/dim]"
-                    )
+@app.command("quick-scan")
+def quick_scan(
+    ctx: typer.Context,
+    json_output: JsonOpt = False,
+    show_issues: IssuesOpt = False,
+    exclude: ExcludeOpt = None,
+    no_estimate: NoEstimateOpt = False,
+) -> None:
+    """Escaneo rápido: descargas, escritorio, temporales, AppData e inicio."""
+    _run_scan(
+        ctx, quick_scan_targets(), ScanType.QUICK, json_output, show_issues, exclude, no_estimate
+    )
 
-                report = scanner.scan(paths, on_progress=on_progress)
-            _print_report(report, show_issues)
-    finally:
-        conn.close()
 
-    raise typer.Exit(EXIT_THREATS if report.threats else EXIT_CLEAN)
+@app.command("full-scan")
+def full_scan(
+    ctx: typer.Context,
+    json_output: JsonOpt = False,
+    show_issues: IssuesOpt = False,
+    exclude: ExcludeOpt = None,
+    no_estimate: NoEstimateOpt = False,
+) -> None:
+    """Escaneo completo de todas las unidades fijas (puede tardar mucho)."""
+    targets = full_scan_targets(_ctx(ctx).settings.include_removable)
+    _run_scan(ctx, targets, ScanType.FULL, json_output, show_issues, exclude, no_estimate)
 
 
 # --------------------------------------------------------------------------- hash

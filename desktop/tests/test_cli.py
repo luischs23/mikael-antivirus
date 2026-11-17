@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+import main
 from engine.hash_analyzer import sha256_bytes
+from engine.scan_targets import ScanTarget
 from main import EXIT_CLEAN, EXIT_THREATS, app
 from tests.conftest import FAKE_MALWARE_BYTES, FIXTURES_DIR
 
@@ -79,4 +81,60 @@ def test_scan_json_output(tmp_path: Path, db_args: list[str], fake_malware: Path
 
 def test_scan_nonexistent_path_is_usage_error(tmp_path: Path, db_args: list[str]) -> None:
     result = runner.invoke(app, [*db_args, "scan", str(tmp_path / "no-existe")])
+    assert result.exit_code == 2
+
+
+def test_scan_exclude_option(tmp_path: Path, db_args: list[str], fake_malware: Path) -> None:
+    _add_fake_signature(db_args)
+    result = runner.invoke(
+        app, [*db_args, "scan", "--json", "-x", "*.exe", str(fake_malware.parent)]
+    )
+    assert result.exit_code == EXIT_CLEAN, result.output
+    data = json.loads(result.output)
+    assert data["excluded_count"] == 1
+    assert data["scan_type"] == "custom"
+
+
+def test_scan_exclude_existing_folder(tmp_path: Path, db_args: list[str]) -> None:
+    _add_fake_signature(db_args)
+    (tmp_path / "ignorar").mkdir()
+    (tmp_path / "ignorar" / "malo.exe").write_bytes(FAKE_MALWARE_BYTES)
+    result = runner.invoke(app, [*db_args, "scan", "-x", str(tmp_path / "ignorar"), str(tmp_path)])
+    assert result.exit_code == EXIT_CLEAN, result.output
+
+
+def test_quick_scan_uses_quick_targets(
+    tmp_path: Path, db_args: list[str], fake_malware: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add_fake_signature(db_args)
+    monkeypatch.setattr(main, "quick_scan_targets", lambda: [ScanTarget(str(fake_malware.parent))])
+    result = runner.invoke(app, [*db_args, "quick-scan"])
+    assert result.exit_code == EXIT_THREATS, result.output
+    assert "Escaneo quick" in result.output
+
+
+def test_full_scan_uses_drive_targets(
+    tmp_path: Path, db_args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "disco"
+    folder.mkdir()
+    (folder / "a.txt").write_text("a", encoding="utf-8")
+    received: list[bool] = []
+
+    def fake_full(include_removable: bool) -> list[ScanTarget]:
+        received.append(include_removable)
+        return [ScanTarget(str(folder))]
+
+    monkeypatch.setattr(main, "full_scan_targets", fake_full)
+    result = runner.invoke(app, [*db_args, "full-scan", "--json"])
+    assert result.exit_code == EXIT_CLEAN, result.output
+    assert json.loads(result.output)["scan_type"] == "full"
+    assert received == [False]
+
+
+def test_quick_scan_without_targets_is_error(
+    db_args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(main, "quick_scan_targets", lambda: [])
+    result = runner.invoke(app, [*db_args, "quick-scan"])
     assert result.exit_code == 2

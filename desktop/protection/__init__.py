@@ -1,1 +1,5 @@
-"""Protección en tiempo real (watchdog + psutil). Se implementa en la Fase 5."""
+"""Protección en tiempo real: vigila archivos (watchdog) y procesos (psutil).
+
+Igual que ``engine``, este paquete nunca importa nada de ``gui``: la interfaz se
+suscribe a los eventos mediante callbacks.
+"""

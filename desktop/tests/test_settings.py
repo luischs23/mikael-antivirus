@@ -25,6 +25,13 @@ def test_default_settings_load() -> None:
     assert s.content_limit == 64 * 1024 * 1024
     assert s.quarantine_dir == DESKTOP_DIR / "data" / "quarantine"
     assert s.quarantine_key_file == DESKTOP_DIR / "data" / "quarantine.key"
+    assert "%USERPROFILE%\\Downloads" in s.realtime_watch
+    assert "*.crdownload" in s.realtime_ignore_patterns
+    assert s.realtime_settle_seconds == 1.0
+    assert s.realtime_watch_processes is True
+    assert s.realtime_process_interval == 2.0
+    assert s.realtime_quarantine_malicious is True
+    assert s.realtime_terminate_malicious is True
 
 
 def test_default_exclusions_block_system_files() -> None:
@@ -68,6 +75,9 @@ def test_quick_scan_size_overrides_general(tmp_path: Path) -> None:
         "[yara]\ntimeout_seconds = 0\n",
         "[heuristics]\nthreshold = 0\n",
         "[detection]\ncontent_limit_mb = 0\n",
+        "[realtime]\nsettle_seconds = -1\n",
+        "[realtime]\nprocess_interval_seconds = 0\n",
+        "[realtime]\nwatch = 'C:\\\\no-es-lista'\n",
         "[exclusions]\npaths = 'C:\\\\no-es-lista'\n",
         "[exclusions]\npatterns = [1, 2]\n",
         "esto no es toml = = =",

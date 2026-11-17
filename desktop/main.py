@@ -56,6 +56,14 @@ from engine.scan_targets import (
 from engine.scanner import Scanner, ScanOptions, ScanPhase, ScanProgress, ScanReport
 from engine.signatures import InvalidSignatureError, Signature, SignatureStore
 from engine.yara_engine import YaraEngine, YaraUnavailableError
+from protection.handler import (
+    ResponsePolicy,
+    ThreatAction,
+    ThreatEvent,
+    ThreatHandler,
+    ThreatSource,
+)
+from protection.realtime import RealtimeConfig, RealtimeProtection, expand_watch_paths
 
 EXIT_CLEAN = 0
 EXIT_THREATS = 1
@@ -644,6 +652,132 @@ def quarantine_verify(ctx: typer.Context, entry_id: IdArg) -> None:
     finally:
         conn.close()
     console.print(f"[green]✔ Íntegro[/green] {entry.short_id}  SHA-256 {entry.sha256}")
+
+
+# --------------------------------------------------------------------------- tiempo real
+
+_ACTION_LABELS = {
+    ThreatAction.REPORTED: "notificado",
+    ThreatAction.QUARANTINED: "[green]aislado en cuarentena[/green]",
+    ThreatAction.PROCESS_TERMINATED: "[green]proceso terminado[/green]",
+    ThreatAction.FAILED: "[red]acción fallida[/red]",
+}
+
+
+def _print_event(event: ThreatEvent) -> None:
+    color = "red" if event.verdict is Verdict.MALICIOUS else "yellow"
+    when = event.timestamp.astimezone().strftime("%H:%M:%S")
+    origin = "Archivo" if event.source is ThreatSource.FILE else f"Proceso {event.process_name}"
+    if event.pid is not None:
+        origin += f" (PID {event.pid})"
+    actions = ", ".join(_ACTION_LABELS[a] for a in event.actions)
+    console.print(
+        f"[dim]{when}[/dim] [{color}]{_VERDICT_LABELS[event.verdict]}[/{color}] "
+        f"{origin}: [bold]{event.path}[/bold]\n"
+        f"         {', '.join(event.result.threat_names)} → {actions}"
+    )
+    if event.quarantine_id:
+        console.print(f"         Id de cuarentena: [bold]{event.quarantine_id[:8]}[/bold]")
+    if event.error:
+        console.print(f"         [red]{event.error}[/red]")
+
+
+def _own_paths(settings: Settings) -> list[str]:
+    """Carpetas del propio antivirus que nunca se analizan."""
+    return [
+        str(settings.yara_rules_dir),
+        str(settings.quarantine_dir),
+        # La base de datos y sus archivos -wal/-shm cambian constantemente.
+        str(settings.db_path.parent),
+    ]
+
+
+@app.command()
+def realtime(
+    ctx: typer.Context,
+    no_files: Annotated[bool, typer.Option("--no-files", help="No vigilar carpetas.")] = False,
+    no_processes: Annotated[
+        bool, typer.Option("--no-processes", help="No vigilar procesos.")
+    ] = False,
+    report_only: Annotated[
+        bool,
+        typer.Option("--report-only", help="Solo avisar: no aislar ni terminar procesos."),
+    ] = False,
+    duration: Annotated[
+        float | None, typer.Option("--duration", hidden=True, help="Segundos (pruebas).")
+    ] = None,
+) -> None:
+    """Protección en tiempo real: vigila carpetas y procesos hasta pulsar Ctrl+C."""
+    app_ctx = _ctx(ctx)
+    settings = app_ctx.settings
+    watch_processes = settings.realtime_watch_processes and not no_processes
+    if no_files and not watch_processes:
+        err_console.print("[red]Error:[/red] no hay nada que vigilar.")
+        raise typer.Exit(EXIT_ERROR)
+
+    exclusions = ExclusionRules.build(
+        paths=[*settings.exclude_paths, *_own_paths(settings)],
+        patterns=[*settings.exclude_patterns, *settings.realtime_ignore_patterns],
+    )
+    config = RealtimeConfig(
+        watch_paths=tuple(expand_watch_paths(settings.realtime_watch)),
+        watch_files=not no_files,
+        watch_processes=watch_processes,
+        settle_seconds=settings.realtime_settle_seconds,
+        process_interval=settings.realtime_process_interval,
+        scan_running_on_start=settings.realtime_scan_running_on_start,
+        max_file_size=settings.max_file_size,
+        exclusions=exclusions,
+    )
+    policy = ResponsePolicy(
+        quarantine_malicious=settings.realtime_quarantine_malicious and not report_only,
+        terminate_malicious_processes=settings.realtime_terminate_malicious and not report_only,
+    )
+
+    # Una sola conexión compartida por los hilos de los monitores; el ThreatHandler
+    # la protege con un candado para que nunca se use desde dos hilos a la vez.
+    conn = app_ctx.open_db(check_same_thread=False)
+    events: list[ThreatEvent] = []
+    try:
+        manager = _open_quarantine(settings, conn) if policy.quarantine_malicious else None
+        engine = build_detection_engine(settings, SignatureStore(conn))
+
+        def on_event(event: ThreatEvent) -> None:
+            events.append(event)
+            _print_event(event)
+
+        handler = ThreatHandler(engine, manager, policy, on_event)
+        protection = RealtimeProtection(handler, config)
+        protection.start()
+        try:
+            console.print("[bold green]● Protección en tiempo real activada[/bold green]")
+            if protection.file_monitor is not None:
+                console.print(f"  Carpetas vigiladas ({len(protection.file_monitor.watched)}):")
+                for path in protection.file_monitor.watched:
+                    console.print(f"    • {path}")
+            state = "sí" if watch_processes else "no"
+            console.print(
+                f"  Procesos: {state}   Respuesta: "
+                + ("solo avisar" if report_only else "aislar lo malicioso")
+            )
+            console.print("[dim]Pulsa Ctrl+C para detener.[/dim]")
+            stop = threading.Event()
+            if duration is not None:
+                stop.wait(duration)
+            else:
+                while not stop.wait(0.5):
+                    pass
+        except KeyboardInterrupt:
+            pass
+        finally:
+            protection.stop()
+    finally:
+        conn.close()
+
+    console.print(
+        f"\n[bold]Protección detenida.[/bold] Archivos analizados: {handler.files_scanned}  "
+        f"(caché: {handler.cache_hits})  amenazas: {len(events)}"
+    )
 
 
 # --------------------------------------------------------------------------- hash

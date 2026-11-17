@@ -37,13 +37,23 @@ class Settings:
     content_limit: int
     quarantine_dir: Path
     quarantine_key_file: Path
+    realtime_watch: tuple[str, ...]
+    realtime_ignore_patterns: tuple[str, ...]
+    realtime_settle_seconds: float
+    realtime_watch_processes: bool
+    realtime_process_interval: float
+    realtime_scan_running_on_start: bool
+    realtime_quarantine_malicious: bool
+    realtime_terminate_malicious: bool
     log_level: str
 
 
-def _str_list(section: dict[str, Any], key: str) -> tuple[str, ...]:
+def _str_list(
+    section: dict[str, Any], key: str, section_name: str = "exclusions"
+) -> tuple[str, ...]:
     value = section.get(key, [])
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise SettingsError(f"exclusions.{key} debe ser una lista de textos")
+        raise SettingsError(f"{section_name}.{key} debe ser una lista de textos")
     return tuple(value)
 
 
@@ -73,6 +83,13 @@ def load_settings(path: Path | None = None) -> Settings:
     heuristics_cfg = raw.get("heuristics", {})
     detection_cfg = raw.get("detection", {})
     quarantine_cfg = raw.get("quarantine", {})
+    realtime_cfg = raw.get("realtime", {})
+    settle = float(realtime_cfg.get("settle_seconds", 1.0))
+    process_interval = float(realtime_cfg.get("process_interval_seconds", 2.0))
+    if settle < 0:
+        raise SettingsError("realtime.settle_seconds no puede ser negativo")
+    if process_interval <= 0:
+        raise SettingsError("realtime.process_interval_seconds debe ser mayor que 0")
     logging_cfg = raw.get("logging", {})
 
     db_path = _resolve(database.get("path", "data/mikael.db"))
@@ -115,5 +132,13 @@ def load_settings(path: Path | None = None) -> Settings:
         content_limit=content_mb * _MIB,
         quarantine_dir=_resolve(quarantine_cfg.get("dir", "data/quarantine")),
         quarantine_key_file=_resolve(quarantine_cfg.get("key_file", "data/quarantine.key")),
+        realtime_watch=_str_list(realtime_cfg, "watch", "realtime"),
+        realtime_ignore_patterns=_str_list(realtime_cfg, "ignore_patterns", "realtime"),
+        realtime_settle_seconds=settle,
+        realtime_watch_processes=bool(realtime_cfg.get("watch_processes", True)),
+        realtime_process_interval=process_interval,
+        realtime_scan_running_on_start=bool(realtime_cfg.get("scan_running_on_start", True)),
+        realtime_quarantine_malicious=bool(realtime_cfg.get("quarantine_malicious", True)),
+        realtime_terminate_malicious=bool(realtime_cfg.get("terminate_malicious_processes", True)),
         log_level=str(logging_cfg.get("level", "WARNING")).upper(),
     )

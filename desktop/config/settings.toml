@@ -47,6 +47,29 @@ dir = "data/quarantine"
 # Si se pierde, los archivos en cuarentena no se podrán restaurar.
 key_file = "data/quarantine.key"
 
+[realtime]
+# Carpetas vigiladas (recursivamente). Admite %VARIABLES%. Las que no existan se ignoran.
+watch = [
+    '%USERPROFILE%\Downloads',
+    '%USERPROFILE%\Desktop',
+    '%USERPROFILE%\Documents',
+    '%TEMP%',
+    '%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup',
+    '%ProgramData%\Microsoft\Windows\Start Menu\Programs\StartUp',
+]
+# Descargas a medio completar: se analizan cuando el navegador las renombra.
+ignore_patterns = ['*.crdownload', '*.part', '*.partial', '*.download', '*.opdownload']
+# Segundos sin cambios antes de analizar un archivo (espera a que termine de escribirse).
+settle_seconds = 1.0
+# Vigilar procesos nuevos y cada cuántos segundos.
+watch_processes = true
+process_interval_seconds = 2.0
+# Analizar al arrancar los procesos que ya estaban en ejecución.
+scan_running_on_start = true
+# Qué hacer con lo MALICIOSO (lo SOSPECHOSO solo se notifica).
+quarantine_malicious = true
+terminate_malicious_processes = true
+
 [exclusions]
 # Carpetas o archivos que nunca se escanean. Admite variables: '%USERPROFILE%\Videos'
 paths = []

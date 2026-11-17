@@ -12,6 +12,7 @@ from database.db import connect
 from engine.detection import DetectionEngine
 from engine.hash_analyzer import sha256_bytes
 from engine.heuristics import HeuristicEngine
+from engine.quarantine import QuarantineManager
 from engine.signatures import Signature, SignatureStore
 from engine.yara_engine import YaraEngine
 
@@ -66,6 +67,36 @@ def fake_malware(tmp_path: Path) -> Path:
     path = tmp_path / "factura.pdf.exe"
     path.write_bytes(FAKE_MALWARE_BYTES)
     return path
+
+
+# ---------------------------------------------------------------- tiempo real (Fase 5)
+
+TEST_QUARANTINE_KEY = bytes(range(32))
+
+
+@pytest.fixture
+def shared_conn() -> Iterator[sqlite3.Connection]:
+    """Conexión usable desde varios hilos (los monitores trabajan en segundo plano)."""
+    conn = connect(":memory:", check_same_thread=False)
+    SignatureStore(conn).add(
+        Signature(sha256=sha256_bytes(FAKE_MALWARE_BYTES), name=FAKE_MALWARE_NAME)
+    )
+    yield conn
+    conn.close()
+
+
+@pytest.fixture
+def rt_engine(shared_conn: sqlite3.Connection) -> DetectionEngine:
+    return DetectionEngine(
+        SignatureStore(shared_conn),
+        yara=YaraEngine.from_directory(RULES_DIR),
+        heuristics=HeuristicEngine(env={}),
+    )
+
+
+@pytest.fixture
+def rt_quarantine(shared_conn: sqlite3.Connection, tmp_path: Path) -> QuarantineManager:
+    return QuarantineManager(shared_conn, tmp_path / "vault", TEST_QUARANTINE_KEY)
 
 
 @pytest.fixture

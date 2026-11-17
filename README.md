@@ -3,8 +3,9 @@
 Antivirus para Windows con interfaz de escritorio (Python + PySide6) y página web oficial
 con panel de administración (Next.js + Firebase). Monorepo.
 
-> Estado: **Fase 4 completada**: detección por hash SHA-256, reglas YARA y heurística;
-> escaneo rápido, completo y personalizado con exclusiones y progreso; cuarentena cifrada; CLI.
+> Estado: **Fase 5 completada**: detección por hash SHA-256, reglas YARA y heurística;
+> escaneo rápido, completo y personalizado; cuarentena cifrada; protección en tiempo real
+> de archivos y procesos; CLI.
 
 ## Estructura
 
@@ -149,6 +150,36 @@ pueden ser falsos positivos: revísalas y usa `quarantine add` si quieres aislar
 La clave AES está en `desktop/data/quarantine.key`, protegida con **DPAPI de Windows**: solo
 tu cuenta de usuario en este equipo puede usarla. **Si la borras, no podrás restaurar** lo que
 haya en cuarentena (sí eliminarlo).
+
+### Protección en tiempo real
+
+```powershell
+python main.py realtime                  # vigila carpetas y procesos (Ctrl+C para detener)
+python main.py realtime --report-only    # solo avisa: no aísla ni termina procesos
+python main.py realtime --no-processes   # solo carpetas
+python main.py realtime --no-files       # solo procesos
+```
+
+| Vigila | Cómo | Qué hace con lo MALICIOSO |
+|--------|------|---------------------------|
+| **Archivos** nuevos, modificados o renombrados en Descargas, Escritorio, Documentos, `%TEMP%` e Inicio | watchdog (Windows avisa de cada cambio) | Lo aísla en cuarentena |
+| **Procesos** nuevos | psutil, cada 2 segundos | Termina el proceso y aísla su ejecutable |
+
+Lo **sospechoso** solo se notifica. Configuración en `[realtime]` de `config/settings.toml`
+(carpetas, patrones ignorados, intervalo, política de respuesta).
+
+Detalles:
+
+- **Espera a que el archivo termine de escribirse** (1 s sin cambios) antes de analizarlo.
+  Una descarga genera cientos de eventos y solo se analiza una vez.
+- Las descargas a medias (`*.crdownload`, `*.part`...) se ignoran. Se analizan cuando el
+  navegador las renombra al nombre final.
+- Si un archivo está bloqueado por otro programa, se reintenta (0.5 s, 1 s, 2 s...).
+- **Caché de veredictos**: un ejecutable que no ha cambiado no se vuelve a analizar.
+- Nunca se terminan el propio antivirus, su proceso padre ni los procesos del sistema (PID 0 y 4).
+- Limitación: es un programa de usuario, así que detecta un proceso **después** de que
+  arranca (hasta 2 s). Bloquearlo *antes* de que se ejecute requiere un driver de kernel,
+  como hacen los antivirus comerciales.
 
 ### Exclusiones (`config/settings.toml`)
 

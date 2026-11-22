@@ -1,0 +1,70 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""Especificación de PyInstaller para Mikael Antivirus.
+
+Genera UNA carpeta (modo onedir) con dos programas que comparten las mismas librerías:
+
+* MikaelAntivirus.exe  - la app de ventana (sin consola).
+* mikael-cli.exe       - la línea de comandos (scan, update, quarantine...).
+
+Por qué onedir y no onefile: un .exe "onefile" se descomprime en %TEMP% cada vez que
+arranca. Es más lento y es justo lo que muchos antivirus (incluida la heurística de
+Mikael) consideran sospechoso. El instalador ya entrega un único archivo al usuario.
+
+Uso (desde desktop/):  python -m PyInstaller build/mikael.spec
+Normalmente se ejecuta con build/build.ps1, que antes corre build/prepare.py.
+"""
+
+from pathlib import Path
+
+DESKTOP = Path(SPECPATH).resolve().parent  # noqa: F821 - SPECPATH lo define PyInstaller
+GENERATED = DESKTOP / "build" / "generated"
+
+# Recursos de solo lectura, en las mismas rutas relativas que en desktop/: así el código
+# los encuentra igual en desarrollo y en la app instalada.
+datas = [
+    (str(DESKTOP / "config" / "settings.toml"), "config"),
+    (str(DESKTOP / "database" / "schema.sql"), "database"),
+    (str(DESKTOP / "gui" / "resources"), "gui/resources"),
+    (str(GENERATED / ".env"), "."),  # solo claves permitidas (ver build/prepare.py)
+]
+datas += [(str(p), "database/rules") for p in (DESKTOP / "database" / "rules").glob("*.yar")]
+
+hiddenimports = [
+    # watchdog elige el observador de Windows en tiempo de ejecución.
+    "watchdog.observers.read_directory_changes",
+]
+excludes = ["tkinter", "pytest", "_pytest", "mypy", "ruff", "pytestqt"]
+
+
+def analysis(script: Path) -> Analysis:  # noqa: F821
+    return Analysis(  # noqa: F821
+        [str(script)],
+        pathex=[str(DESKTOP)],
+        datas=datas,
+        hiddenimports=hiddenimports,
+        excludes=excludes,
+        noarchive=False,
+    )
+
+
+gui = analysis(DESKTOP / "build" / "gui_entry.py")
+cli = analysis(DESKTOP / "main.py")
+
+common = {
+    "exclude_binaries": True,
+    "icon": str(GENERATED / "mikael.ico"),
+    "version": str(GENERATED / "version_info.txt"),
+    "upx": False,  # UPX dispara falsos positivos en antivirus (y en nuestra heurística)
+}
+gui_exe = EXE(PYZ(gui.pure), gui.scripts, [], name="MikaelAntivirus", console=False, **common)  # noqa: F821
+cli_exe = EXE(PYZ(cli.pure), cli.scripts, [], name="mikael-cli", console=True, **common)  # noqa: F821
+
+coll = COLLECT(  # noqa: F821
+    gui_exe,
+    gui.binaries,
+    gui.datas,
+    cli_exe,
+    cli.binaries,
+    cli.datas,
+    name="MikaelAntivirus",
+)

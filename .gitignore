@@ -27,6 +27,7 @@ desktop/data/
 # --- Empaquetado ---
 desktop/build/dist/
 desktop/build/work/
+desktop/build/generated/
 *.spec.bak
 
 # --- Web (Next.js) ---

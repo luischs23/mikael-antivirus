@@ -6,3 +6,4 @@ ruff>=0.6
 mypy>=1.11
 types-psutil
 pytest-qt>=4.4
+pyinstaller>=6.10

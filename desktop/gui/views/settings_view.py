@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core import autostart
 from database.preferences import Preferences
 from gui.services import APP_NAME, APP_VERSION, AppServices
 from gui.widgets import common
@@ -64,6 +65,11 @@ class SettingsView(QWidget):
         self.tray_check = QCheckBox("Al cerrar la ventana, seguir en la bandeja del sistema")
         form.addRow(self.notifications_check)
         form.addRow(self.tray_check)
+        self.autostart_check = QCheckBox("Iniciar Mikael Antivirus con Windows")
+        if not autostart.is_supported():
+            self.autostart_check.setEnabled(False)
+            self.autostart_check.setToolTip("Disponible en la versión instalada de la app.")
+        form.addRow(self.autostart_check)
         layout.addWidget(appearance)
 
         # --- protección ---
@@ -170,6 +176,12 @@ class SettingsView(QWidget):
         self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(prefs.theme)))
         self.notifications_check.setChecked(prefs.notifications)
         self.tray_check.setChecked(prefs.minimize_to_tray)
+        # El inicio con Windows vive en el registro (fuente real), no en las preferencias:
+        # si el usuario lo quita desde el Administrador de tareas, aquí se refleja.
+        try:
+            self.autostart_check.setChecked(autostart.is_supported() and autostart.is_enabled())
+        except autostart.AutostartError:
+            self.autostart_check.setChecked(False)
         self.realtime_check.setChecked(prefs.realtime_enabled)
         self.processes_check.setChecked(prefs.watch_processes)
         self.auto_quarantine_check.setChecked(prefs.auto_quarantine)
@@ -234,7 +246,16 @@ class SettingsView(QWidget):
     def save(self) -> None:
         prefs = self.collect()
         self._services.save_preferences(prefs)
-        self.status.setText("Cambios guardados.")
+        message = "Cambios guardados."
+        if autostart.is_supported():
+            try:
+                if self.autostart_check.isChecked():
+                    autostart.enable(autostart.current_executable())
+                else:
+                    autostart.disable()
+            except autostart.AutostartError as exc:
+                message = f"Cambios guardados, pero no se pudo cambiar el inicio con Windows: {exc}"
+        self.status.setText(message)
         self.preferences_saved.emit(prefs)
 
     def _reset(self) -> None:

@@ -15,9 +15,11 @@ export const NAV = [
   { href: "/soporte", label: "Soporte" },
 ] as const;
 
-// Solo requisitos verificados. El espacio en disco y la memoria se medirán con el
-// instalador real (Fase 10).
+// Solo requisitos verificados. Espacio medido con el instalador 1.0.0: la app instalada
+// ocupa 143 MB (más tu historial y la cuarentena).
 export const REQUIREMENTS = [
   "Windows 10 u 11 de 64 bits",
+  "200 MB libres en disco",
+  "No necesita permisos de administrador",
   "Internet solo para actualizar las firmas (opcional)",
 ] as const;

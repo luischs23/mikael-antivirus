@@ -1,0 +1,105 @@
+﻿<#
+.SYNOPSIS
+  Compila Mikael Antivirus: pruebas, ejecutables (PyInstaller) e instalador (Inno Setup).
+
+.DESCRIPTION
+  1. Ejecuta las pruebas (se puede omitir con -SkipTests).
+  2. Genera icono, información de versión y .env (build/prepare.py).
+  3. Empaqueta con PyInstaller en build/dist/MikaelAntivirus.
+  4. Prueba los ejecutables empaquetados (CLI y autocomprobación de la GUI).
+  5. Crea el instalador con Inno Setup en build/dist/installer.
+  6. Muestra el SHA-256 y el tamaño, para publicarlo desde el panel (/admin -> Versiones).
+
+.EXAMPLE
+  cd desktop
+  .\build\build.ps1
+  .\build\build.ps1 -SkipTests        # más rápido, para pruebas locales
+#>
+param(
+    [switch]$SkipTests,
+    [switch]$SkipInstaller
+)
+
+$ErrorActionPreference = "Stop"
+$Desktop = Split-Path $PSScriptRoot -Parent
+$Python = Join-Path $Desktop ".venv\Scripts\python.exe"
+$Dist = Join-Path $Desktop "build\dist"
+$App = Join-Path $Dist "MikaelAntivirus"
+
+function Step([string]$Text) { Write-Host "`n==> $Text" -ForegroundColor Cyan }
+
+# Ejecuta un programa externo y lo juzga por su CÓDIGO DE SALIDA. Muchos programas
+# (PyInstaller, pytest) escriben mensajes normales por stderr; con "Stop", PowerShell 5.1
+# los convertiría en errores fatales si la salida está redirigida.
+function Invoke-Tool([string]$What, [scriptblock]$Command) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { & $Command 2>&1 | ForEach-Object { "$_" } }
+    finally { $ErrorActionPreference = $previous }
+    if ($LASTEXITCODE -ne 0) { throw "$What falló (código $LASTEXITCODE)" }
+}
+
+if (-not (Test-Path $Python)) { throw "No existe el entorno virtual: crea desktop\.venv (ver README)." }
+Push-Location $Desktop
+try {
+    $Version = (& $Python -c "from version import __version__; print(__version__)").Trim()
+    Write-Host "Mikael Antivirus $Version" -ForegroundColor Green
+
+    if (-not $SkipTests) {
+        Step "Pruebas"
+        Invoke-Tool "Las pruebas" { & $Python -m pytest -q -p no:cacheprovider }
+    }
+
+    Step "Preparando icono, versión y configuración"
+    Invoke-Tool "prepare.py" { & $Python build\prepare.py }
+
+    Step "Empaquetando con PyInstaller (tarda un par de minutos)"
+    Invoke-Tool "PyInstaller" {
+        & $Python -m PyInstaller build\mikael.spec --noconfirm --clean `
+            --distpath $Dist --workpath build\work --log-level WARN
+    }
+
+    Step "Probando los ejecutables empaquetados"
+    # Carpeta de datos temporal: la prueba no toca los datos reales del usuario.
+    $TestData = Join-Path ([IO.Path]::GetTempPath()) "mikael-build-test-$([guid]::NewGuid().ToString('N'))"
+    $env:MIKAEL_DATA_DIR = $TestData
+    $env:QT_QPA_PLATFORM = "offscreen"
+    try {
+        Invoke-Tool "mikael-cli.exe" { & "$App\mikael-cli.exe" signatures count }
+        $gui = Start-Process -FilePath "$App\MikaelAntivirus.exe" -ArgumentList "--self-test" -Wait -PassThru
+        if ($gui.ExitCode -ne 0) { throw "La autocomprobación de la GUI falló (código $($gui.ExitCode))" }
+        Write-Host "CLI y GUI empaquetadas: OK"
+    }
+    finally {
+        Remove-Item Env:MIKAEL_DATA_DIR, Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+        if (Test-Path $TestData) { Remove-Item $TestData -Recurse -Force }
+    }
+
+    if ($SkipInstaller) { Write-Host "`nListo (sin instalador): $App"; return }
+
+    Step "Creando el instalador con Inno Setup"
+    # Instalación por usuario o para todos; Inno Setup 6 (probado) o 7.
+    $Iscc = @(
+        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+        "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+        "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",
+        "$env:ProgramFiles\Inno Setup 7\ISCC.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $Iscc) {
+        throw "No se encontró Inno Setup 6. Instálalo desde https://jrsoftware.org/isdl.php y vuelve a ejecutar."
+    }
+    Invoke-Tool "Inno Setup" { & $Iscc "/DMyAppVersion=$Version" "/Q" "build\installer.iss" }
+
+    $Installer = Join-Path $Dist "installer\MikaelAntivirus-$Version.exe"
+    $Hash = (Get-FileHash $Installer -Algorithm SHA256).Hash.ToLower()
+    $SizeMb = [math]::Round((Get-Item $Installer).Length / 1MB, 1)
+    Step "Instalador listo"
+    Write-Host "Archivo : $Installer"
+    Write-Host "Tamaño  : $SizeMb MB"
+    Write-Host "SHA-256 : $Hash"
+    Write-Host "`nPublícalo en la web desde /admin -> Versiones (versión $Version)."
+}
+finally {
+    Pop-Location
+}

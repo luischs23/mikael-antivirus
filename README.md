@@ -3,11 +3,13 @@
 Antivirus para Windows con interfaz de escritorio (Python + PySide6) y página web oficial
 con panel de administración (Next.js + Firebase). Monorepo.
 
-> Estado: **Fase 9 completada**: detección por hash SHA-256, reglas YARA y heurística;
-> escaneo rápido, completo y personalizado; cuarentena cifrada; protección en tiempo real;
-> interfaz gráfica con bandeja; actualización de firmas desde Firebase con verificación
-> de integridad y firma digital; CLI; página web (Next.js, lista para Vercel) con **panel de
-> administración** para publicar firmas y versiones.
+> Estado: **las 10 fases están completadas (versión 1.0.0)**: detección por hash SHA-256,
+> reglas YARA y heurística; escaneo rápido, completo y personalizado; cuarentena cifrada;
+> protección en tiempo real; interfaz gráfica con bandeja; actualización de firmas desde
+> Firebase con verificación de integridad y firma digital; CLI; página web con panel de
+> administración; e **instalador para Windows** con inicio automático.
+>
+> Compilar el instalador: [desktop/build/README.md](desktop/build/README.md).
 > Instrucciones de la web: [web/README.md](web/README.md).
 >
 > **SQLite es la base principal** y todo funciona sin internet. Firebase es secundario:

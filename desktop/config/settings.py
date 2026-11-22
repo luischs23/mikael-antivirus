@@ -1,11 +1,24 @@
-"""Lectura de ``settings.toml`` hacia un objeto tipado e inmutable."""
+"""Lectura de ``settings.toml`` hacia un objeto tipado e inmutable.
+
+Dos tipos de rutas:
+
+* **Recursos** (reglas YARA, ``settings.toml``, estilos): de solo lectura, viajan con el
+  programa. Se resuelven desde ``DESKTOP_DIR`` (en la app instalada, la carpeta
+  ``_internal`` que crea PyInstaller).
+* **Datos del usuario** (base de datos, cuarentena, clave): se escriben. En desarrollo
+  van en ``desktop/data``; en la app instalada, en ``%LOCALAPPDATA%\\MikaelAntivirus``,
+  porque la carpeta del programa no debe modificarse. ``MIKAEL_DATA_DIR`` permite
+  cambiarla (pruebas, instalaciones portátiles).
+"""
 
 from __future__ import annotations
 
 import base64
 import binascii
 import os
+import sys
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,6 +26,26 @@ from typing import Any
 from config.env import parse_env_file
 
 DESKTOP_DIR = Path(__file__).resolve().parent.parent
+APP_DATA_FOLDER = "MikaelAntivirus"
+
+
+def is_frozen() -> bool:
+    """``True`` si se ejecuta la app empaquetada con PyInstaller."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def user_data_root(env: Mapping[str, str] | None = None) -> Path:
+    """Carpeta base de los datos que escribe la app."""
+    environ = os.environ if env is None else env
+    override = environ.get("MIKAEL_DATA_DIR", "").strip()
+    if override:
+        return Path(override)
+    if is_frozen():
+        local = environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(local) / APP_DATA_FOLDER
+    return DESKTOP_DIR
+
+
 DEFAULT_SETTINGS_PATH = DESKTOP_DIR / "config" / "settings.toml"
 DEFAULT_ENV_PATH = DESKTOP_DIR / ".env"
 DEFAULT_FIRESTORE_URL = "https://firestore.googleapis.com/v1"
@@ -72,7 +105,7 @@ def _str_list(
 
 
 def _resolve(value: str) -> Path:
-    """Rutas relativas → relativas a ``desktop/``."""
+    """Rutas de RECURSOS relativas → relativas a ``desktop/`` (o al paquete instalado)."""
     path = Path(value)
     return path if path.is_absolute() else DESKTOP_DIR / path
 
@@ -112,7 +145,13 @@ def load_settings(path: Path | None = None, env_path: Path | None = DEFAULT_ENV_
         raise SettingsError("realtime.process_interval_seconds debe ser mayor que 0")
     logging_cfg = raw.get("logging", {})
 
-    db_path = _resolve(database.get("path", "data/mikael.db"))
+    data_root = user_data_root(env)
+
+    def _data(value: str) -> Path:
+        path = Path(value)
+        return path if path.is_absolute() else data_root / path
+
+    db_path = _data(database.get("path", "data/mikael.db"))
     rules_dir = _resolve(yara_cfg.get("rules_dir", "database/rules"))
 
     yara_timeout = int(yara_cfg.get("timeout_seconds", 10))
@@ -175,8 +214,8 @@ def load_settings(path: Path | None = None, env_path: Path | None = DEFAULT_ENV_
         heuristics_enabled=bool(heuristics_cfg.get("enabled", True)),
         heuristics_threshold=threshold,
         content_limit=content_mb * _MIB,
-        quarantine_dir=_resolve(quarantine_cfg.get("dir", "data/quarantine")),
-        quarantine_key_file=_resolve(quarantine_cfg.get("key_file", "data/quarantine.key")),
+        quarantine_dir=_data(quarantine_cfg.get("dir", "data/quarantine")),
+        quarantine_key_file=_data(quarantine_cfg.get("key_file", "data/quarantine.key")),
         realtime_watch=_str_list(realtime_cfg, "watch", "realtime"),
         realtime_ignore_patterns=_str_list(realtime_cfg, "ignore_patterns", "realtime"),
         realtime_settle_seconds=settle,

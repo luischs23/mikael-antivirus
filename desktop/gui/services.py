@@ -24,9 +24,10 @@ from engine.quarantine import QuarantineManager
 from engine.signatures import SignatureStore
 from updater.signature_updater import UpdateResult
 from updater.telemetry import TelemetryReport, new_install_id, os_description
+from version import __version__
 
 APP_NAME = "Mikael Antivirus"
-APP_VERSION = "0.7.0"
+APP_VERSION = __version__  # única fuente: desktop/version.py
 
 
 class AppServices:

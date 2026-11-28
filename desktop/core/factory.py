@@ -14,6 +14,7 @@ import urllib.parse
 from collections.abc import Iterable, Sequence
 
 from config.settings import Settings
+from database.db import packages_dir
 from database.preferences import Preferences
 from engine.detection import DetectionEngine
 from engine.exclusions import ExclusionRules
@@ -61,11 +62,17 @@ def own_paths(settings: Settings, include_data_dir: bool = False) -> list[str]:
 
     * Las reglas YARA contienen los textos que buscan (se detectarían a sí mismas).
     * La cuarentena ya está aislada y cifrada.
+    * Los paquetes de firmas descargados (data/signatures) contienen el texto de miles
+      de reglas YARA: también se detectarían a sí mismos.
     * En tiempo real, además, la carpeta de datos: la base SQLite y sus -wal/-shm
       cambian constantemente. (En un escaneo no se excluye, porque con ``--db`` podría
       ser una carpeta del usuario.)
     """
-    paths = [str(settings.yara_rules_dir), str(settings.quarantine_dir)]
+    paths = [
+        str(settings.yara_rules_dir),
+        str(settings.quarantine_dir),
+        str(packages_dir(settings.db_path)),
+    ]
     if include_data_dir:
         paths.append(str(settings.db_path.parent))
     return paths

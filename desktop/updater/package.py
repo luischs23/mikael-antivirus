@@ -41,6 +41,7 @@ from engine.signatures import Signature
 from engine.yara_engine import YaraEngine, is_available
 
 PACKAGE_FORMAT_VERSION = 1
+_RESERVED_INFO = {"format_version", "version", "created_at"}
 
 _PACKAGE_SCHEMA = """
 CREATE TABLE signatures (
@@ -167,8 +168,12 @@ def build_package(
     signatures: Iterable[Signature],
     rules: Mapping[str, str] | None = None,
     private_key: Ed25519PrivateKey | None = None,
+    extra_info: Mapping[str, str] | None = None,
 ) -> PackageManifest:
     """Crea un paquete de firmas en ``output`` y devuelve su manifiesto.
+
+    ``extra_info``: datos adicionales para ``package_info`` (p. ej. ``sources`` con la
+    atribución y licencia de cada fuente, en JSON).
 
     Raises:
         PackageError: versión inválida o reglas YARA que no compilan.
@@ -196,6 +201,7 @@ def build_package(
                 ("format_version", str(PACKAGE_FORMAT_VERSION)),
                 ("version", str(version)),
                 ("created_at", created_at),
+                *((k, v) for k, v in (extra_info or {}).items() if k not in _RESERVED_INFO),
             ],
         )
         conn.commit()

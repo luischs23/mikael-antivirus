@@ -63,6 +63,10 @@ Firebase (Firestore → Reglas, y Storage → Reglas) y pulsar **Publicar**.
 imprimió `build-package` y pulsas **Publicar paquete**. El panel comprueba el SHA-256, el
 tamaño, que la versión sea mayor y la firma digital antes de subir nada.
 
+El paquete también puede salir de `signatures sync-feeds` (reglas de YARA-Forge filtradas
+por licencia más tus listas `hash_lists`; ver el README principal). Imprime el mismo
+bloque y se publica igual.
+
 **A mano**, desde la consola:
 
 1. Desde `desktop/`, crea el paquete:

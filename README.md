@@ -9,6 +9,9 @@ con panel de administración (Next.js + Firebase). Monorepo.
 > Firebase con verificación de integridad y firma digital; CLI; página web con panel de
 > administración; e **instalador para Windows** con inicio automático.
 >
+> **Fase 11:** paquetes de firmas creados desde fuentes públicas (YARA-Forge) filtradas
+> por licencia y con atribución (`signatures sync-feeds`).
+>
 > Compilar el instalador: [desktop/build/README.md](desktop/build/README.md).
 > Instrucciones de la web: [web/README.md](web/README.md).
 >
@@ -252,6 +255,49 @@ ver [firebase/README.md](firebase/README.md).
 **Telemetría:** es opcional y está **desactivada por defecto**. Se activa en Configuración y
 envía una vez al día solo cifras anónimas (versión, escaneos y amenazas de 7 días), nunca
 rutas ni datos personales.
+
+### Fuentes externas de firmas (para el administrador)
+
+En vez de escribir todas las firmas a mano, el administrador puede crear un paquete con
+reglas y hashes de **fuentes públicas**, filtradas por licencia:
+
+```powershell
+cd desktop
+python main.py signatures sync-feeds data\paquetes\signatures-2.db --version 2 --dry-run   # solo informe
+python main.py signatures sync-feeds data\paquetes\signatures-2.db --version 2 --sign-key C:\ruta\clave.pem
+```
+
+El comando muestra qué fuentes entran, cuáles se excluyen y por qué, y el bloque JSON para
+publicarlo desde **/admin → Firmas** (igual que `build-package`). Solo se descargan **texto
+de reglas y hashes**, nunca muestras de malware.
+
+| Fuente | Qué aporta | Estado |
+| --- | --- | --- |
+| [YARA-Forge](https://github.com/YARAHQ/yara-forge) (paquete `core`) | ~2 000 reglas YARA de 11 repositorios | Activa, filtrada por licencia |
+| [MalwareBazaar](https://bazaar.abuse.ch/) (abuse.ch) | hashes de malware reciente | **Desactivada** hasta tener permiso |
+| Listas propias (`hash_lists`) | archivos `sha256;nombre` | Opcional |
+
+**Licencias.** YARA-Forge reúne reglas de muchos autores y cada repositorio tiene su
+licencia. Solo entran los que usan una licencia permisiva: MIT, Apache-2.0, BSD-2/3-Clause,
+CC0 o DRL-1.1 (`[feeds] allowed_licenses`). Se excluyen GPL, Elastic, "sin licencia",
+desconocidas y textos que mezclan varias licencias (ante la duda, fuera). El texto de cada
+regla conserva su autor y referencias, y el paquete guarda la **atribución** de cada fuente
+(tabla `package_info`, clave `sources`), como exige la DRL.
+
+**Las reglas de YARA-Forge entran como SOSPECHOSAS**: no indican gravedad, así que avisan
+pero nunca ponen nada en cuarentena por sí solas.
+
+**MalwareBazaar.** Sus condiciones solo permiten uso sin ánimo de lucro y prohíben obras
+derivadas sin consentimiento. El conector está hecho, pero no se usa hasta que:
+
+1. Escribas a abuse.ch/Spamhaus (https://abuse.ch/contact/) explicando el proyecto y
+   recibas permiso **por escrito**.
+2. Crees una Auth-Key gratuita en https://auth.abuse.ch/ y la pongas en `desktop/.env`
+   como `ABUSECH_AUTH_KEY=...` (nunca va al instalador ni a git).
+3. Cambies `malwarebazaar_permission_confirmed = true` en `[feeds]`.
+
+Las carpetas de paquetes descargados (`data/signatures`) se excluyen de los escaneos: su
+contenido son reglas YARA y se detectarían a sí mismas.
 
 ### Exclusiones (`config/settings.toml`)
 

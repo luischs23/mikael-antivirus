@@ -27,6 +27,15 @@ from config.env import parse_env_file
 
 DESKTOP_DIR = Path(__file__).resolve().parent.parent
 APP_DATA_FOLDER = "MikaelAntivirus"
+# Licencias aceptadas por defecto para reglas de fuentes externas (ver updater/feeds.py).
+DEFAULT_ALLOWED_LICENSES = (
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "DRL-1.1",
+)
 
 
 def is_frozen() -> bool:
@@ -92,6 +101,13 @@ class Settings:
     update_interval_hours: float
     update_max_size: int
     update_public_key: str
+    feeds_yaraforge_enabled: bool
+    feeds_yaraforge_tier: str
+    feeds_allowed_licenses: tuple[str, ...]
+    feeds_malwarebazaar_permission: bool
+    feeds_abusech_key: str
+    feeds_hash_lists: tuple[str, ...]
+    feeds_max_signatures: int
     log_level: str
 
 
@@ -197,6 +213,11 @@ def load_settings(path: Path | None = None, env_path: Path | None = DEFAULT_ENV_
                 "terminada en '='). ¿Se quedó algún carácter sin copiar?"
             )
 
+    feeds_cfg = raw.get("feeds", {})
+    max_signatures = int(feeds_cfg.get("max_signatures", 200_000))
+    if max_signatures <= 0:
+        raise SettingsError("feeds.max_signatures debe ser mayor que 0")
+
     max_file_size = max_mb * _MIB if max_mb > 0 else None
     return Settings(
         db_path=db_path,
@@ -231,5 +252,15 @@ def load_settings(path: Path | None = None, env_path: Path | None = DEFAULT_ENV_
         update_interval_hours=interval,
         update_max_size=max_package_mb * _MIB,
         update_public_key=public_key,
+        feeds_yaraforge_enabled=bool(feeds_cfg.get("yaraforge_enabled", True)),
+        feeds_yaraforge_tier=str(feeds_cfg.get("yaraforge_tier", "core")),
+        feeds_allowed_licenses=_str_list(feeds_cfg, "allowed_licenses", "feeds")
+        or DEFAULT_ALLOWED_LICENSES,
+        feeds_malwarebazaar_permission=bool(
+            feeds_cfg.get("malwarebazaar_permission_confirmed", False)
+        ),
+        feeds_abusech_key=env.get("ABUSECH_AUTH_KEY", "").strip(),
+        feeds_hash_lists=_str_list(feeds_cfg, "hash_lists", "feeds"),
+        feeds_max_signatures=max_signatures,
         log_level=str(logging_cfg.get("level", "WARNING")).upper(),
     )

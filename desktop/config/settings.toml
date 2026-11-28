@@ -70,6 +70,25 @@ scan_running_on_start = true
 quarantine_malicious = true
 terminate_malicious_processes = true
 
+[feeds]
+# Fuentes externas para CREAR paquetes de firmas (las usa el administrador con
+# "python main.py signatures sync-feeds"). Solo se descargan hashes y reglas, nunca malware.
+#
+# YARA-Forge: reglas YARA de muchos autores, filtradas por licencia.
+yaraforge_enabled = true
+yaraforge_tier = "core"          # core (recomendado) | extended | full
+# Solo entra lo que tenga una de estas licencias. DRL-1.1 exige citar al autor: el
+# paquete guarda la atribución de cada fuente.
+allowed_licenses = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "DRL-1.1"]
+# MalwareBazaar: sus condiciones prohíben obras derivadas sin consentimiento expreso.
+# Cámbialo a true SOLO cuando tengas permiso por escrito de abuse.ch/Spamhaus.
+# La clave va en desktop/.env como ABUSECH_AUTH_KEY (nunca se incluye en el instalador).
+malwarebazaar_permission_confirmed = false
+# Listas propias "sha256;nombre" (rutas relativas a desktop/).
+hash_lists = []
+# Máximo de firmas por paquete (el paquete no puede superar 50 MB).
+max_signatures = 200000
+
 [updates]
 # Actualizaciones de firmas desde Firebase. El proyecto se configura en desktop/.env
 # (FIREBASE_PROJECT_ID). Sin internet, la app sigue funcionando con las firmas locales.

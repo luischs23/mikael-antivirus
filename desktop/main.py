@@ -36,7 +36,7 @@ from rich.progress import (
 )
 from rich.table import Table
 
-from config.settings import Settings, SettingsError, load_settings
+from config.settings import DESKTOP_DIR, Settings, SettingsError, load_settings
 from core import factory
 from database.db import DatabaseError, connect
 from engine.detection import DetectionEngine, Verdict
@@ -64,7 +64,22 @@ from protection.handler import (
     ThreatSource,
 )
 from protection.realtime import RealtimeProtection
-from updater.package import PackageError, build_package, generate_keypair, load_private_key
+from updater.feeds import (
+    FeedError,
+    FeedResult,
+    count_rules,
+    deduplicate,
+    fetch_malwarebazaar,
+    fetch_yaraforge,
+    read_hash_list,
+)
+from updater.package import (
+    PackageError,
+    PackageManifest,
+    build_package,
+    generate_keypair,
+    load_private_key,
+)
 from updater.signature_updater import UpdateError
 
 EXIT_CLEAN = 0
@@ -897,16 +912,20 @@ def signatures_build_package(
         err_console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(EXIT_ERROR) from exc
 
+    _print_manifest(output, manifest)
+
+
+def _print_manifest(output: Path, manifest: PackageManifest) -> None:
     console.print(f"[green]✔ Paquete creado:[/green] {output}")
     console.print(
-        f"  {manifest.signature_count} firmas · {manifest.rule_count} reglas · "
+        f"  {manifest.signature_count} firmas · {manifest.rule_count} archivos de reglas · "
         f"{_format_bytes(manifest.size)}"
     )
     if manifest.signature is None:
         console.print("[yellow]  Sin firma digital (usa --sign-key para firmarlo).[/yellow]")
     console.print(
-        "\nPublica en Firestore (documento signatures/latest) estos datos, con la URL de "
-        "descarga del archivo en Storage (carpeta signatures/):"
+        "\nPublícalo desde /admin → Firmas, o en Firestore (documento signatures/latest) "
+        "con la URL de descarga del archivo en Storage (carpeta signatures/):"
     )
     console.print_json(
         json.dumps(
@@ -921,6 +940,80 @@ def signatures_build_package(
             }
         )
     )
+
+
+@signatures_app.command("sync-feeds")
+def signatures_sync_feeds(
+    ctx: typer.Context,
+    output: Annotated[Path, typer.Argument(help="Archivo .db a crear.")],
+    version: Annotated[int, typer.Option("--version", min=1, help="Número de versión.")] = 1,
+    sign_key: Annotated[
+        Path | None,
+        typer.Option("--sign-key", exists=True, dir_okay=False, help="Clave privada Ed25519."),
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Solo mostrar qué entraría, sin crear el paquete.")
+    ] = False,
+) -> None:
+    """Crea un paquete con las fuentes externas permitidas por licencia ([feeds])."""
+    settings = _ctx(ctx).settings
+    result = FeedResult()
+    problems: list[tuple[str, str]] = []
+
+    if settings.feeds_yaraforge_enabled:
+        console.print(f"Descargando YARA-Forge ({settings.feeds_yaraforge_tier})…")
+        try:
+            result.merge(
+                fetch_yaraforge(settings.feeds_yaraforge_tier, settings.feeds_allowed_licenses)
+            )
+        except FeedError as exc:
+            problems.append(("YARA-Forge", str(exc)))
+    if settings.feeds_malwarebazaar_permission:
+        console.print("Descargando hashes de MalwareBazaar…")
+        try:
+            result.merge(fetch_malwarebazaar(settings.feeds_abusech_key, True))
+        except FeedError as exc:
+            problems.append(("MalwareBazaar", str(exc)))
+    else:
+        console.print("[dim]MalwareBazaar desactivado (falta confirmar el permiso).[/dim]")
+    for entry in settings.feeds_hash_lists:
+        path = Path(entry) if Path(entry).is_absolute() else DESKTOP_DIR / entry
+        try:
+            result.merge(read_hash_list(path))
+        except (OSError, UnicodeDecodeError) as exc:
+            problems.append((entry, str(exc)))
+
+    signatures = deduplicate(result.signatures, settings.feeds_max_signatures)
+    table = Table(title="Fuentes incluidas")
+    table.add_column("Fuente")
+    table.add_column("Licencia")
+    for attribution in result.attributions:
+        table.add_row(attribution.name, attribution.license)
+    console.print(table)
+    console.print(
+        f"{len(signatures)} firmas · {count_rules(result.rules.values())} reglas YARA "
+        f"(en {len(result.rules)} grupos) · {len(result.excluded)} exclusiones"
+    )
+    for source, reason in result.excluded:
+        console.print(f"  [dim]excluida[/dim] {source}: {reason}")
+    for source, reason in problems:
+        err_console.print(f"[yellow]Aviso ({source}):[/yellow] {reason}")
+    if dry_run:
+        return
+    if not signatures and not result.rules:
+        err_console.print("[red]Error:[/red] ninguna fuente aportó datos; no se crea el paquete.")
+        raise typer.Exit(EXIT_ERROR)
+
+    sources = json.dumps([dataclasses.asdict(a) for a in result.attributions], ensure_ascii=False)
+    try:
+        key = load_private_key(sign_key) if sign_key else None
+        manifest = build_package(
+            output, version, signatures, result.rules, key, extra_info={"sources": sources}
+        )
+    except PackageError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+    _print_manifest(output, manifest)
 
 
 # --------------------------------------------------------------------------- hash

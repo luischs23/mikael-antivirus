@@ -18,9 +18,9 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["engine", "protection", "core", "gui", "updater", "database", "config", "main.py", "version.py", "tests"]
+files = ["engine", "protection", "core", "gui", "updater", "database", "config", "training", "main.py", "version.py", "tests"]
 
 [[tool.mypy.overrides]]
-# yara-python no publica anotaciones de tipos.
-module = ["yara"]
+# Librerías sin anotaciones de tipos.
+module = ["yara", "pefile", "signify", "signify.*", "lightgbm", "sklearn", "sklearn.*"]
 ignore_missing_imports = true

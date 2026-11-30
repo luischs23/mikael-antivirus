@@ -1,5 +1,5 @@
 # Herramientas de desarrollo: pruebas y calidad de código.
--r requirements.txt
+-r requirements-ml.txt
 pytest>=8.0
 pytest-cov>=5.0
 ruff>=0.6

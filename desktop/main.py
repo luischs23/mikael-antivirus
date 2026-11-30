@@ -22,7 +22,7 @@ import sqlite3
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 from rich.console import Console
@@ -82,6 +82,9 @@ from updater.package import (
 )
 from updater.signature_updater import UpdateError
 
+if TYPE_CHECKING:
+    from engine.ml.model import MlModel
+
 EXIT_CLEAN = 0
 EXIT_THREATS = 1
 EXIT_ERROR = 2
@@ -104,6 +107,21 @@ signatures_app = typer.Typer(help="Gestionar la base de firmas SHA-256.", no_arg
 app.add_typer(signatures_app, name="signatures")
 quarantine_app = typer.Typer(help="Gestionar la cuarentena.", no_args_is_help=True)
 app.add_typer(quarantine_app, name="quarantine")
+ml_app = typer.Typer(
+    help="Aprendizaje automático: entrenar el modelo con EMBER2024 y probarlo.",
+    no_args_is_help=True,
+)
+app.add_typer(ml_app, name="ml")
+
+MlModelOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--ml-model",
+        exists=True,
+        dir_okay=False,
+        help="Modelo de aprendizaje automático (.mlm) a incluir en el paquete.",
+    ),
+]
 
 console = Console()
 err_console = Console(stderr=True)
@@ -877,6 +895,7 @@ def signatures_build_package(
         Path | None,
         typer.Option("--sign-key", exists=True, dir_okay=False, help="Clave privada Ed25519."),
     ] = None,
+    ml_model: MlModelOption = None,
 ) -> None:
     """Crea un paquete de firmas para publicarlo en Firebase (lo usa el administrador)."""
     signatures: list[Signature] = []
@@ -907,12 +926,23 @@ def signatures_build_package(
 
     try:
         key = load_private_key(sign_key) if sign_key else None
-        manifest = build_package(output, version, signatures, rule_sources, key)
+        manifest = build_package(
+            output, version, signatures, rule_sources, key, ml_model=_read_ml_model(ml_model)
+        )
     except PackageError as exc:
         err_console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(EXIT_ERROR) from exc
 
     _print_manifest(output, manifest)
+
+
+def _read_ml_model(path: Path | None) -> bytes | None:
+    if path is None:
+        return None
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise PackageError(f"No se pudo leer el modelo {path}: {exc}") from exc
 
 
 def _print_manifest(output: Path, manifest: PackageManifest) -> None:
@@ -921,6 +951,8 @@ def _print_manifest(output: Path, manifest: PackageManifest) -> None:
         f"  {manifest.signature_count} firmas · {manifest.rule_count} archivos de reglas · "
         f"{_format_bytes(manifest.size)}"
     )
+    if manifest.ml_model_id:
+        console.print(f"  Modelo de aprendizaje automático: {manifest.ml_model_id}")
     if manifest.signature is None:
         console.print("[yellow]  Sin firma digital (usa --sign-key para firmarlo).[/yellow]")
     console.print(
@@ -954,6 +986,7 @@ def signatures_sync_feeds(
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Solo mostrar qué entraría, sin crear el paquete.")
     ] = False,
+    ml_model: MlModelOption = None,
 ) -> None:
     """Crea un paquete con las fuentes externas permitidas por licencia ([feeds])."""
     settings = _ctx(ctx).settings
@@ -1008,12 +1041,223 @@ def signatures_sync_feeds(
     try:
         key = load_private_key(sign_key) if sign_key else None
         manifest = build_package(
-            output, version, signatures, result.rules, key, extra_info={"sources": sources}
+            output,
+            version,
+            signatures,
+            result.rules,
+            key,
+            extra_info={"sources": sources},
+            ml_model=_read_ml_model(ml_model),
         )
     except PackageError as exc:
         err_console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(EXIT_ERROR) from exc
     _print_manifest(output, manifest)
+
+
+# --------------------------------------------------------------------------- ml
+
+DataDirOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--dir", file_okay=False, help="Carpeta de EMBER2024 (por defecto data/ember2024)."
+    ),
+]
+FileTypesOption = Annotated[
+    str, typer.Option("--types", help="Tipos de EMBER2024 separados por comas.")
+]
+
+
+def _ember_dir(ctx: typer.Context, data_dir: Path | None) -> Path:
+    return data_dir or _ctx(ctx).settings.db_path.parent / "ember2024"
+
+
+def _file_types(value: str) -> tuple[str, ...]:
+    types = tuple(t.strip() for t in value.split(",") if t.strip())
+    allowed = {"Win32", "Win64", "Dot_Net"}
+    if not types or not set(types) <= allowed:
+        err_console.print(f"[red]Error:[/red] --types admite: {', '.join(sorted(allowed))}")
+        raise typer.Exit(EXIT_ERROR)
+    return types
+
+
+@ml_app.command("download")
+def ml_download(
+    ctx: typer.Context, data_dir: DataDirOption = None, types: FileTypesOption = "Win32,Win64"
+) -> None:
+    """Descarga las características de EMBER2024 (unos 7,6 GB; nunca archivos de malware)."""
+    from training.ember import TrainingError, download_dataset
+
+    folder = _ember_dir(ctx, data_dir)
+    try:
+        paths = download_dataset(folder, _file_types(types), progress=console.print)
+    except TrainingError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+    total = sum(p.stat().st_size for p in paths)
+    console.print(f"[green]✔ Descargado en {folder}[/green] ({_format_bytes(total)})")
+
+
+@ml_app.command("prepare")
+def ml_prepare(
+    ctx: typer.Context,
+    data_dir: DataDirOption = None,
+    types: FileTypesOption = "Win32,Win64",
+    workers: Annotated[
+        int | None, typer.Option("--workers", min=1, help="Procesos en paralelo.")
+    ] = None,
+    limit: Annotated[
+        int | None, typer.Option("--limit", min=1, help="Solo las N primeras líneas (pruebas).")
+    ] = None,
+) -> None:
+    """Convierte los datos de EMBER2024 en vectores de 2568 números (sin descomprimir)."""
+    from training.ember import TrainingError, vectorize_dataset
+
+    folder = _ember_dir(ctx, data_dir)
+    try:
+        report = vectorize_dataset(
+            folder, _file_types(types), workers=workers, progress=console.print, limit=limit
+        )
+    except TrainingError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+    rows = ", ".join(f"{k}: {v:,}" for k, v in report.rows.items())
+    console.print(f"[green]✔ Vectores listos[/green] ({rows}; descartados: {report.skipped:,})")
+
+
+@ml_app.command("train")
+def ml_train(
+    ctx: typer.Context,
+    data_dir: DataDirOption = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", help="Modelo a crear (por defecto data/ml/).")
+    ] = None,
+    target_fpr: Annotated[
+        float,
+        typer.Option("--target-fpr", help="Falsos positivos tolerados (0.001 = 1 de cada 1000)."),
+    ] = 0.001,
+    rounds: Annotated[int, typer.Option("--rounds", min=1, help="Máximo de árboles.")] = 800,
+    leaves: Annotated[int, typer.Option("--leaves", min=2, help="Hojas por árbol.")] = 128,
+) -> None:
+    """Entrena el modelo, elige el umbral y muestra cómo de bien funciona."""
+    from training.ember import TrainingError, save_model, train_model
+
+    folder = _ember_dir(ctx, data_dir)
+    target = output or _ctx(ctx).settings.db_path.parent / "ml" / "modelo.mlm"
+    try:
+        result = train_model(
+            folder,
+            target_fpr=target_fpr,
+            rounds=rounds,
+            params={"num_leaves": leaves},
+            progress=console.print,
+        )
+        report = save_model(result, target)
+    except TrainingError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+    _print_ml_metrics(result.report)
+    console.print(
+        f"\n[green]✔ Modelo guardado:[/green] {target} ({_format_bytes(target.stat().st_size)})"
+    )
+    console.print(f"  Informe: {report}")
+    console.print(
+        "Pruébalo con 'ml score' o en settings.toml ([ml] model_file) y publícalo con "
+        "'signatures build-package ... --ml-model' o 'sync-feeds ... --ml-model'."
+    )
+
+
+def _print_ml_metrics(meta: dict[str, Any]) -> None:
+    validation = meta.get("validation") or {}
+    table = Table(title=f"Modelo {meta.get('model_id', '?')}")
+    table.add_column("Medida")
+    table.add_column("Valor", justify="right")
+    table.add_row("Entrenado con", f"{meta.get('train_rows', 0):,} archivos")
+    if validation:
+        table.add_row(
+            "Validación (los más recientes)",
+            f"{validation['malware']:,} malware · {validation['benign']:,} limpios",
+        )
+        table.add_row("AUC (1 = perfecto)", f"{validation['auc']:.4f}")
+        table.add_row("Umbral", f"{validation['threshold']:.1%}")
+        table.add_row("Malware detectado", f"{validation['detection_rate']:.1%}")
+        table.add_row("Falsos positivos", f"{validation['false_positive_rate']:.2%}")
+    challenge = meta.get("challenge_detection")
+    if challenge is not None:
+        table.add_row("Malware evasivo detectado (challenge)", f"{challenge:.1%}")
+    console.print(table)
+
+
+def _load_cli_model(ctx: typer.Context, model_path: Path | None) -> MlModel:
+    from engine.ml.model import MlModel, MlModelError
+
+    try:
+        if model_path is not None:
+            return MlModel.from_bytes(model_path.read_bytes())
+        conn = _ctx(ctx).open_db()
+        try:
+            blob = SignatureStore(conn).package_ml_model()
+        finally:
+            conn.close()
+        if blob is None:
+            err_console.print(
+                "[yellow]El paquete de firmas instalado no trae modelo.[/yellow] Usa --model."
+            )
+            raise typer.Exit(EXIT_ERROR)
+        return MlModel.from_bytes(blob)
+    except (OSError, MlModelError) as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+
+
+ModelPathOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--model", exists=True, dir_okay=False, help="Modelo .mlm (por defecto, el del paquete)."
+    ),
+]
+
+
+@ml_app.command("info")
+def ml_info(ctx: typer.Context, model: ModelPathOption = None) -> None:
+    """Muestra la procedencia y las métricas de un modelo."""
+    loaded = _load_cli_model(ctx, model)
+    _print_ml_metrics(loaded.metadata)
+    console.print(
+        f"{len(loaded.trees)} árboles · características {loaded.feature_version} · "
+        f"entrenado {loaded.metadata.get('trained_at', '?')}"
+    )
+
+
+@ml_app.command("score")
+def ml_score(
+    ctx: typer.Context,
+    files: Annotated[list[Path], typer.Argument(exists=True, dir_okay=False)],
+    model: ModelPathOption = None,
+) -> None:
+    """Probabilidad de malware que da el modelo a cada archivo (solo ejecutables PE)."""
+    from engine.ml.model import MlDetector
+
+    detector = MlDetector(_load_cli_model(ctx, model), max_size=_ctx(ctx).settings.ml_max_file_size)
+    table = Table()
+    table.add_column("Archivo")
+    table.add_column("Probabilidad", justify="right")
+    table.add_column("Resultado")
+    for file in files:
+        try:
+            data = file.read_bytes()
+        except OSError as exc:
+            table.add_row(str(file), "—", f"[red]no se pudo leer ({exc.strerror})[/red]")
+            continue
+        score = detector.score(data)
+        if score is None:
+            table.add_row(str(file), "—", "[dim]no es un ejecutable PE analizable[/dim]")
+        else:
+            verdict = (
+                "[yellow]SOSPECHOSO[/yellow]" if score.is_malicious else "[green]limpio[/green]"
+            )
+            table.add_row(str(file), f"{score.probability:.1%}", verdict)
+    console.print(table)
 
 
 # --------------------------------------------------------------------------- hash

@@ -28,12 +28,26 @@ datas = [
     (str(GENERATED / ".env"), "."),  # solo claves permitidas (ver build/prepare.py)
 ]
 datas += [(str(p), "database/rules") for p in (DESKTOP / "database" / "rules").glob("*.yar")]
+# Aprendizaje automático: catálogo de avisos de pefile y licencia de EMBER2024 (Apache-2.0).
+datas += [
+    (str(DESKTOP / "engine" / "ml" / "pefile_warnings.txt"), "engine/ml"),
+    (str(DESKTOP / "engine" / "ml" / "LICENSE-EMBER2024.txt"), "engine/ml"),
+]
+# signify (firma Authenticode) lee al importarse los certificados raíz de Microsoft que
+# trae mscerts (authroot.stl...). PyInstaller no copia datos por su cuenta.
+from PyInstaller.utils.hooks import collect_data_files  # noqa: E402
+
+datas += collect_data_files("mscerts") + collect_data_files("signify")
 
 hiddenimports = [
     # watchdog elige el observador de Windows en tiempo de ejecución.
     "watchdog.observers.read_directory_changes",
 ]
-excludes = ["tkinter", "pytest", "_pytest", "mypy", "ruff", "pytestqt"]
+excludes = [
+    "tkinter", "pytest", "_pytest", "mypy", "ruff", "pytestqt",
+    # Solo para ENTRENAR (requirements-ml.txt): la app evalúa el modelo sin ellas.
+    "training", "lightgbm", "sklearn", "scipy", "huggingface_hub", "matplotlib", "polars",
+]  # fmt: skip
 
 
 def analysis(script: Path) -> Analysis:  # noqa: F821

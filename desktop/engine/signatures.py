@@ -130,6 +130,20 @@ class SignatureStore:
         rows = self._conn.execute(f"SELECT name, source FROM {PACKAGE_SCHEMA}.yara_rules")
         return {f"pkg_{name}": str(source) for name, source in rows}
 
+    def package_ml_model(self) -> bytes | None:
+        """Modelo de aprendizaje automático del paquete (los paquetes antiguos no traen)."""
+        if not self._has_package:
+            return None
+        has_table = self._conn.execute(
+            f"SELECT 1 FROM {PACKAGE_SCHEMA}.sqlite_master WHERE type='table' AND name='ml_model'"
+        ).fetchone()
+        if not has_table:
+            return None
+        row = self._conn.execute(
+            f"SELECT data FROM {PACKAGE_SCHEMA}.ml_model WHERE id = 1"
+        ).fetchone()
+        return bytes(row[0]) if row else None
+
     def package_version(self) -> int | None:
         row = self._conn.execute("SELECT version FROM signature_package WHERE id = 1").fetchone()
         return int(row[0]) if row is not None and self._has_package else None

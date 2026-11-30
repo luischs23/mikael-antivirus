@@ -12,6 +12,9 @@ con panel de administración (Next.js + Firebase). Monorepo.
 > **Fase 11:** paquetes de firmas creados desde fuentes públicas (YARA-Forge) filtradas
 > por licencia y con atribución (`signatures sync-feeds`).
 >
+> **Fase 12:** detección por **aprendizaje automático**: un modelo entrenado con EMBER2024
+> reconoce ejecutables maliciosos por su estructura (`ml download/prepare/train`).
+>
 > Compilar el instalador: [desktop/build/README.md](desktop/build/README.md).
 > Instrucciones de la web: [web/README.md](web/README.md).
 >
@@ -298,6 +301,65 @@ derivadas sin consentimiento. El conector está hecho, pero no se usa hasta que:
 
 Las carpetas de paquetes descargados (`data/signatures`) se excluyen de los escaneos: su
 contenido son reglas YARA y se detectarían a sí mismas.
+
+### Aprendizaje automático (modelo EMBER2024)
+
+Además de firmas y reglas, Mikael puede usar un **modelo de aprendizaje automático** que
+reconoce ejecutables maliciosos que nadie ha catalogado todavía, por su estructura:
+importaciones, secciones, entropía, cabeceras, cadenas de texto y firma digital
+(2568 características por archivo).
+
+**Cómo se entrena.** Con [EMBER2024](https://huggingface.co/datasets/joyce8/EMBER2024)
+(licencia Apache-2.0), un conjunto público con las *características* de millones de
+ejecutables ya etiquetados como malware o limpios. **No contiene archivos**: nunca se
+descarga malware. Lo hace el administrador una vez, en su equipo:
+
+```powershell
+cd desktop
+pip install -r requirements-ml.txt          # LightGBM y huggingface_hub (no van en el instalador)
+python main.py ml download                  # ~7,6 GB (Win32 + Win64, parte "test", y "challenge")
+python main.py ml prepare                   # convierte cada archivo en 2568 números (~5 GB)
+python main.py ml train                     # entrena, elige el umbral y muestra las métricas
+python main.py ml score C:\ruta\programa.exe --model data\ml\modelo.mlm   # probarlo
+```
+
+Necesita unos 13 GB libres y 16 GB de RAM. `ml train` muestra:
+
+- **AUC** (1 = perfecto): lo bien que separa malware de archivos limpios.
+- **Umbral**: elegido para que como mucho **1 de cada 1000** programas limpios dé alarma
+  (`--target-fpr 0.001`).
+- **Malware detectado** con ese umbral y en el conjunto **challenge** (malware evasivo).
+
+La validación es honesta: el modelo aprende con los archivos más antiguos y se evalúa con
+los más recientes, igual que en la vida real.
+
+**Cómo se publica.** El modelo viaja dentro del paquete de firmas (firmado con Ed25519):
+
+```powershell
+python main.py signatures sync-feeds data\paquetes\signatures-3.db --version 3 `
+    --ml-model data\ml\modelo.mlm --sign-key C:\ruta\clave.pem
+```
+
+Para probarlo antes sin publicarlo: `[ml] model_file = 'data/ml/modelo.mlm'` en
+`settings.toml`.
+
+**Qué hace en la app.** Solo analiza ejecutables PE de hasta 32 MB (`[ml]
+max_file_size_mb`) y, como mucho, los marca como **SOSPECHOSOS** (`ML.PE.Sospechoso`,
+con la probabilidad en los detalles). Nunca pone nada en cuarentena por sí solo: un
+modelo estadístico acierta mucho, pero no siempre.
+
+Detalles técnicos:
+
+- `engine/ml/features.py` adapta el extractor de EMBER2024 (Apache-2.0, ver
+  `engine/ml/LICENSE-EMBER2024.txt`). Una prueba con 150 programas de Windows dio vectores
+  idénticos al original.
+- La app no incluye LightGBM ni scikit-learn (más de 150 MB con SciPy): evalúa los árboles
+  con NumPy (`engine/ml/model.py`) y las pruebas comprueban que el resultado es igual al de
+  LightGBM.
+- Se omite el análisis del directorio de excepciones de x64 (hace que pefile vaya unas
+  2,5 veces más rápido); sus 4 avisos se ignoran también al entrenar, para que el modelo
+  no dependa de algo que la app no calcula. Un ejecutable típico tarda ~70 ms.
+- `signify` está fijado a `< 0.8` porque EMBER2024 calculó la firma digital con esa versión.
 
 ### Exclusiones (`config/settings.toml`)
 

@@ -5,6 +5,8 @@ Un paquete es una base SQLite pequeña e independiente con tres tablas:
 * ``signatures``: hashes SHA-256 de amenazas conocidas.
 * ``yara_rules``: reglas YARA (texto).
 * ``package_info``: metadatos (``format_version``, ``version``, ``created_at``).
+* ``ml_model`` (opcional): el modelo de aprendizaje automático (``engine/ml/model.py``).
+  Las versiones antiguas de la app no la conocen y simplemente la ignoran.
 
 Lo construye el administrador (``python main.py signatures build-package``), lo sube a
 Firebase Storage y publica en Firestore su versión, URL y SHA-256. La app de
@@ -58,6 +60,10 @@ CREATE TABLE package_info (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE ml_model (
+    id   INTEGER PRIMARY KEY CHECK (id = 1),
+    data BLOB NOT NULL
+);
 """
 
 
@@ -71,6 +77,7 @@ class PackageInfo:
     signature_count: int
     rule_count: int
     created_at: str
+    ml_model_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +91,7 @@ class PackageManifest:
     rule_count: int
     created_at: str
     signature: str | None = None  # Ed25519 en base64 (opcional)
+    ml_model_id: str | None = None
 
 
 # =============================================================================
@@ -112,6 +120,17 @@ def _compile_rules(rules: Mapping[str, str]) -> None:
     if engine.report.failed:
         details = "; ".join(f"{name}: {err}" for name, err in engine.report.failed.items())
         raise PackageError(f"Reglas YARA inválidas en el paquete: {details}")
+
+
+def _check_ml_model(blob: bytes) -> str:
+    """Carga el modelo para comprobar que funciona. Devuelve su identificador."""
+    from engine.ml.model import MlModel, MlModelError  # numpy solo si hay modelo
+
+    try:
+        model = MlModel.from_bytes(blob)
+    except MlModelError as exc:
+        raise PackageError(f"Modelo de aprendizaje automático inválido: {exc}") from exc
+    return str(model.metadata.get("model_id", "sin-id"))
 
 
 # =============================================================================
@@ -169,19 +188,22 @@ def build_package(
     rules: Mapping[str, str] | None = None,
     private_key: Ed25519PrivateKey | None = None,
     extra_info: Mapping[str, str] | None = None,
+    ml_model: bytes | None = None,
 ) -> PackageManifest:
     """Crea un paquete de firmas en ``output`` y devuelve su manifiesto.
 
     ``extra_info``: datos adicionales para ``package_info`` (p. ej. ``sources`` con la
     atribución y licencia de cada fuente, en JSON).
+    ``ml_model``: modelo de aprendizaje automático (``MlModel.to_bytes()``).
 
     Raises:
-        PackageError: versión inválida o reglas YARA que no compilan.
+        PackageError: versión inválida, reglas YARA que no compilan o modelo inválido.
     """
     if version <= 0:
         raise PackageError("La versión debe ser un entero positivo")
     rules = dict(rules or {})
     _compile_rules(rules)
+    ml_model_id = _check_ml_model(ml_model) if ml_model is not None else None
 
     output.parent.mkdir(parents=True, exist_ok=True)
     tmp = output.with_name(output.name + ".tmp")
@@ -195,6 +217,8 @@ def build_package(
             ((s.sha256, s.name) for s in signatures),
         )
         conn.executemany("INSERT INTO yara_rules (name, source) VALUES (?, ?)", rules.items())
+        if ml_model is not None:
+            conn.execute("INSERT INTO ml_model (id, data) VALUES (1, ?)", (ml_model,))
         conn.executemany(
             "INSERT INTO package_info (key, value) VALUES (?, ?)",
             [
@@ -220,6 +244,7 @@ def build_package(
         rule_count=len(rules),
         created_at=created_at,
         signature=sign_digest(private_key, sha256) if private_key else None,
+        ml_model_id=ml_model_id,
     )
 
 
@@ -269,6 +294,11 @@ def validate_package(path: Path, expected_version: int | None = None) -> Package
             raise PackageError(f"El paquete contiene {bad} firma(s) inválida(s)")
         sig_count = int(conn.execute("SELECT COUNT(*) FROM signatures").fetchone()[0])
         rules = {str(n): str(s) for n, s in conn.execute("SELECT name, source FROM yara_rules")}
+        model_row = (
+            conn.execute("SELECT data FROM ml_model WHERE id = 1").fetchone()
+            if "ml_model" in tables
+            else None
+        )
     finally:
         conn.close()
 
@@ -278,4 +308,5 @@ def validate_package(path: Path, expected_version: int | None = None) -> Package
         signature_count=sig_count,
         rule_count=len(rules),
         created_at=str(info.get("created_at", "")),
+        ml_model_id=_check_ml_model(bytes(model_row[0])) if model_row else None,
     )

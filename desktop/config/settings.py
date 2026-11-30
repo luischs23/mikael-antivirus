@@ -108,6 +108,9 @@ class Settings:
     feeds_abusech_key: str
     feeds_hash_lists: tuple[str, ...]
     feeds_max_signatures: int
+    ml_enabled: bool
+    ml_max_file_size: int
+    ml_model_file: Path | None
     log_level: str
 
 
@@ -218,6 +221,12 @@ def load_settings(path: Path | None = None, env_path: Path | None = DEFAULT_ENV_
     if max_signatures <= 0:
         raise SettingsError("feeds.max_signatures debe ser mayor que 0")
 
+    ml_cfg = raw.get("ml", {})
+    ml_max_mb = int(ml_cfg.get("max_file_size_mb", 32))
+    if ml_max_mb <= 0:
+        raise SettingsError("ml.max_file_size_mb debe ser mayor que 0")
+    ml_model_file = str(ml_cfg.get("model_file", "")).strip()
+
     max_file_size = max_mb * _MIB if max_mb > 0 else None
     return Settings(
         db_path=db_path,
@@ -262,5 +271,8 @@ def load_settings(path: Path | None = None, env_path: Path | None = DEFAULT_ENV_
         feeds_abusech_key=env.get("ABUSECH_AUTH_KEY", "").strip(),
         feeds_hash_lists=_str_list(feeds_cfg, "hash_lists", "feeds"),
         feeds_max_signatures=max_signatures,
+        ml_enabled=bool(ml_cfg.get("enabled", True)),
+        ml_max_file_size=ml_max_mb * _MIB,
+        ml_model_file=_data(ml_model_file) if ml_model_file else None,
         log_level=str(logging_cfg.get("level", "WARNING")).upper(),
     )

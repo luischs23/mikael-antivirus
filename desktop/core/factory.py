@@ -12,6 +12,7 @@ import os
 import sqlite3
 import urllib.parse
 from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING
 
 from config.settings import Settings
 from database.db import packages_dir
@@ -26,6 +27,9 @@ from engine.yara_engine import YaraEngine, YaraUnavailableError
 from protection.handler import ResponsePolicy
 from protection.realtime import RealtimeConfig, expand_watch_paths
 from updater.signature_updater import FirestoreReader, SignatureUpdater
+
+if TYPE_CHECKING:
+    from engine.ml.model import MlDetector
 
 
 def split_exclusions(values: Iterable[str]) -> tuple[list[str], list[str]]:
@@ -78,6 +82,35 @@ def own_paths(settings: Settings, include_data_dir: bool = False) -> list[str]:
     return paths
 
 
+def load_ml_detector(
+    settings: Settings, signatures: SignatureLookup
+) -> tuple[MlDetector | None, list[str]]:
+    """Modelo de aprendizaje automático: el de ``[ml] model_file`` (para pruebas) o el del
+    paquete de firmas. Sin modelo, el motor funciona igual (devuelve ``None``)."""
+    if not settings.ml_enabled:
+        return None, []
+    try:
+        if settings.ml_model_file is not None:
+            blob: bytes | None = settings.ml_model_file.read_bytes()
+        elif isinstance(signatures, SignatureStore):
+            blob = signatures.package_ml_model()
+        else:
+            blob = None
+    except (OSError, sqlite3.Error) as exc:
+        return None, [f"Aprendizaje automático desactivado: no se pudo leer el modelo ({exc})"]
+    if blob is None:
+        return None, []
+    try:
+        from engine.ml.model import MlDetector, MlModel, MlModelError
+    except ImportError as exc:  # pragma: no cover - instalación incompleta
+        return None, [f"Aprendizaje automático desactivado: falta una librería ({exc})"]
+    try:
+        model = MlModel.from_bytes(blob)
+    except MlModelError as exc:
+        return None, [f"Aprendizaje automático desactivado: {exc}"]
+    return MlDetector(model, max_size=settings.ml_max_file_size), []
+
+
 def build_detection_engine(
     settings: Settings, signatures: SignatureLookup
 ) -> tuple[DetectionEngine, list[str]]:
@@ -105,12 +138,15 @@ def build_detection_engine(
         if settings.heuristics_enabled
         else None
     )
+    ml, ml_warnings = load_ml_detector(settings, signatures)
+    warnings += ml_warnings
     engine = DetectionEngine(
         signatures,
         yara=yara_engine,
         heuristics=heuristics,
         chunk_size=settings.chunk_size,
         content_limit=settings.content_limit,
+        ml=ml,
     )
     return engine, warnings
 

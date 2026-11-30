@@ -89,6 +89,17 @@ hash_lists = []
 # Máximo de firmas por paquete (el paquete no puede superar 50 MB).
 max_signatures = 200000
 
+[ml]
+# Detección por aprendizaje automático (modelo entrenado con EMBER2024). El modelo llega
+# dentro del paquete de firmas; mientras no haya uno publicado, este módulo no hace nada.
+# Solo marca SOSPECHOSO: nunca pone archivos en cuarentena por sí solo.
+enabled = true
+# Solo se analizan ejecutables PE hasta este tamaño (MiB).
+max_file_size_mb = 32
+# Para PROBAR un modelo recién entrenado sin publicarlo (ruta relativa a la carpeta de
+# datos, p. ej. 'data/ml/modelo.mlm'). Vacío = usar el del paquete de firmas.
+model_file = ''
+
 [updates]
 # Actualizaciones de firmas desde Firebase. El proyecto se configura en desktop/.env
 # (FIREBASE_PROJECT_ID). Sin internet, la app sigue funcionando con las firmas locales.

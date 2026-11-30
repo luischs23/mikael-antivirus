@@ -1,0 +1,7 @@
+# Solo para el ADMINISTRADOR: entrenar el modelo con EMBER2024 (python main.py ml ...).
+# No van en el instalador: la app solo necesita requirements.txt.
+-r requirements.txt
+lightgbm>=4.6,<5
+huggingface_hub>=0.32
+# Solo para las pruebas que comparan nuestro "hashing" con el de scikit-learn.
+scikit-learn>=1.5

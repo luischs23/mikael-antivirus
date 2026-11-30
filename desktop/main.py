@@ -9,6 +9,7 @@ Uso (desde la carpeta desktop/):
     python main.py gui                        # interfaz gráfica
     python main.py update [--check|--rollback]  # firmas desde Firebase
     python main.py amsi status | install | uninstall | test   # protección de scripts
+    python main.py ransomware status | create-decoys | remove-decoys | resume | kill
 
 Códigos de salida de los escaneos: 0 = limpio, 1 = amenazas, 2 = error de uso,
 130 = cancelado con Ctrl+C.
@@ -64,13 +65,18 @@ from protection import amsi_registration
 from protection.amsi_protocol import AmsiAction, AmsiRequest, ProtocolError
 from protection.amsi_server import AmsiServerError
 from protection.amsi_server import query as amsi_query
+from protection.decoys import DecoyError, DecoyStatus
 from protection.handler import (
     ThreatAction,
     ThreatEvent,
     ThreatHandler,
     ThreatSource,
 )
-from protection.realtime import RealtimeProtection
+from protection.process_io import executable
+from protection.process_monitor import terminate_process
+from protection.ransomware import THREAT_NAME as RANSOMWARE_THREAT
+from protection.ransomware import can_quarantine, resume_process
+from protection.realtime import RealtimeProtection, process_name
 from updater.feeds import (
     FeedError,
     FeedResult,
@@ -124,6 +130,11 @@ amsi_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(amsi_app, name="amsi")
+ransomware_app = typer.Typer(
+    help="Anti-ransomware: señuelos y procesos detenidos por comportamiento.",
+    no_args_is_help=True,
+)
+app.add_typer(ransomware_app, name="ransomware")
 
 MlModelOption = Annotated[
     Path | None,
@@ -684,6 +695,8 @@ _ACTION_LABELS = {
     ThreatAction.QUARANTINED: "[green]aislado en cuarentena[/green]",
     ThreatAction.PROCESS_TERMINATED: "[green]proceso terminado[/green]",
     ThreatAction.BLOCKED: "[green]ejecución bloqueada[/green]",
+    ThreatAction.PROCESS_SUSPENDED: "[yellow]proceso congelado[/yellow]",
+    ThreatAction.PROCESS_RESUMED: "proceso reanudado",
     ThreatAction.FAILED: "[red]acción fallida[/red]",
 }
 
@@ -695,6 +708,8 @@ def _print_event(event: ThreatEvent) -> None:
         origin = "Archivo"
     elif event.source is ThreatSource.AMSI:
         origin = f"Script en {event.process_name or 'un programa'}"
+    elif event.source is ThreatSource.RANSOMWARE:
+        origin = f"Ransomware: {event.process_name or 'proceso desconocido'}"
     else:
         origin = f"Proceso {event.process_name}"
     if event.pid is not None:
@@ -711,6 +726,15 @@ def _print_event(event: ThreatEvent) -> None:
         console.print(f"         Id de cuarentena: [bold]{event.quarantine_id[:8]}[/bold]")
     if event.error:
         console.print(f"         [red]{event.error}[/red]")
+    if ThreatAction.PROCESS_SUSPENDED in event.actions and event.pid is not None:
+        detail = event.result.detections[0].details if event.result.detections else ""
+        console.print(f"         {escape(detail)}")
+        console.print(
+            "         [bold]El proceso está congelado.[/bold] Si no lo reconoces: "
+            f"[bold]python main.py ransomware kill {event.pid}[/bold]\n"
+            "         Si es un programa tuyo (copia de seguridad, compresor...): "
+            f"[bold]python main.py ransomware resume {event.pid}[/bold]"
+        )
 
 
 @app.command()
@@ -722,6 +746,9 @@ def realtime(
     ] = False,
     no_scripts: Annotated[
         bool, typer.Option("--no-scripts", help="No analizar scripts (AMSI).")
+    ] = False,
+    no_ransomware: Annotated[
+        bool, typer.Option("--no-ransomware", help="Sin protección anti-ransomware.")
     ] = False,
     report_only: Annotated[
         bool,
@@ -738,7 +765,8 @@ def realtime(
     settings = app_ctx.settings
     watch_processes = settings.realtime_watch_processes and not no_processes
     watch_scripts = settings.amsi_enabled and not no_scripts
-    if no_files and not watch_processes and not watch_scripts:
+    watch_ransomware = settings.ransomware_enabled and not no_ransomware
+    if no_files and not watch_processes and not watch_scripts and not watch_ransomware:
         err_console.print("[red]Error:[/red] no hay nada que vigilar.")
         raise typer.Exit(EXIT_ERROR)
 
@@ -747,6 +775,7 @@ def realtime(
         watch_files=not no_files,
         watch_processes=not no_processes,
         watch_scripts=not no_scripts,
+        watch_ransomware=not no_ransomware,
     )
     policy = factory.build_response_policy(settings, report_only)
 
@@ -788,6 +817,12 @@ def realtime(
                 + ("solo avisar" if report_only else "aislar lo malicioso")
             )
             _print_scripts_state(protection, watch_scripts)
+            guard = protection.ransomware
+            if guard is not None:
+                decoys = "con señuelos" if config.ransomware_decoys else "sin señuelos"
+                console.print(f"  Anti-ransomware: sí ({len(guard.watched)} carpetas, {decoys})")
+            else:
+                console.print("  Anti-ransomware: no")
             console.print("[dim]Pulsa Ctrl+C para detener.[/dim]")
             stop = threading.Event()
             if duration is not None:
@@ -940,6 +975,101 @@ def amsi_test(
         console.print("[yellow]SOSPECHOSO[/yellow]: se permitiría, pero quedó registrado.")
         raise typer.Exit(EXIT_THREATS)
     console.print("[green]Permitido[/green]: no se encontraron amenazas.")
+
+
+# --------------------------------------------------------------------------- ransomware
+
+_DECOY_LABELS = {
+    DecoyStatus.OK: "[green]intacto[/green]",
+    DecoyStatus.MISSING: "[yellow]falta[/yellow]",
+    DecoyStatus.MODIFIED: "[red]modificado[/red]",
+}
+
+
+@ransomware_app.command("status")
+def ransomware_status(ctx: typer.Context) -> None:
+    """Muestra la configuración y el estado de los señuelos."""
+    settings = _ctx(ctx).settings
+    state = "activado" if settings.ransomware_enabled else "desactivado"
+    console.print(f"Anti-ransomware: [bold]{state}[/bold] (umbral {settings.ransomware_threshold})")
+    manager = factory.build_decoy_manager(settings)
+    for folder in manager.folders:
+        console.print(f"  • {folder}" + ("" if folder.is_dir() else " [dim](no existe)[/dim]"))
+    states = manager.status()
+    if not states:
+        console.print(
+            "Sin señuelos (se crean al activar la protección en tiempo real, o con "
+            "'ransomware create-decoys')."
+        )
+        return
+    table = Table(title="Señuelos")
+    table.add_column("Archivo")
+    table.add_column("Estado")
+    for item in states:
+        table.add_row(escape(str(item.decoy.path)), _DECOY_LABELS[item.status])
+    console.print(table)
+
+
+@ransomware_app.command("create-decoys")
+def ransomware_create_decoys(ctx: typer.Context) -> None:
+    """Crea (o repara) los archivos señuelo ocultos."""
+    try:
+        decoys = factory.build_decoy_manager(_ctx(ctx).settings).ensure()
+    except DecoyError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+    console.print(f"[green]✔[/green] {len(decoys)} señuelos listos.")
+
+
+@ransomware_app.command("remove-decoys")
+def ransomware_remove_decoys(ctx: typer.Context) -> None:
+    """Borra los archivos señuelo (lo usa también el desinstalador)."""
+    try:
+        removed = factory.build_decoy_manager(_ctx(ctx).settings).remove()
+    except DecoyError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+    console.print(f"Señuelos eliminados: {removed}")
+
+
+@ransomware_app.command("resume")
+def ransomware_resume(pid: Annotated[int, typer.Argument(help="PID del proceso.")]) -> None:
+    """Reanuda un proceso congelado (si es un programa tuyo de confianza)."""
+    name = process_name(pid) or f"PID {pid}"
+    if not resume_process(pid):
+        err_console.print(f"[red]Error:[/red] no se pudo reanudar {name}.")
+        raise typer.Exit(EXIT_ERROR)
+    console.print(f"[green]✔[/green] {name} reanudado.")
+
+
+@ransomware_app.command("kill")
+def ransomware_kill(
+    ctx: typer.Context, pid: Annotated[int, typer.Argument(help="PID del proceso.")]
+) -> None:
+    """Termina un proceso congelado y aísla su ejecutable en cuarentena."""
+    settings = _ctx(ctx).settings
+    name = process_name(pid) or f"PID {pid}"
+    exe = executable(pid)
+    if not terminate_process(pid):
+        err_console.print(f"[red]Error:[/red] no se pudo terminar {name}.")
+        raise typer.Exit(EXIT_ERROR)
+    console.print(f"[green]✔[/green] {name} terminado.")
+    if not can_quarantine(exe):
+        console.print(
+            "Su ejecutable no se aisló: es un programa de Windows o un intérprete "
+            "(el culpable es el script que ejecutaba)."
+        )
+        return
+    assert exe is not None
+    conn = _ctx(ctx).open_db()
+    try:
+        manager = _open_quarantine(settings, conn)
+        entry = manager.quarantine_file(exe, RANSOMWARE_THREAT, details="Terminado desde la CLI")
+    except QuarantineError as exc:
+        raise _fail(exc) from exc
+    finally:
+        conn.close()
+    console.print(f"[green]✔[/green] {escape(exe)} aislado en cuarentena ({entry.short_id}).")
 
 
 # --------------------------------------------------------------------------- interfaz

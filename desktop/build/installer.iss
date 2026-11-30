@@ -77,6 +77,8 @@ Filename: "{app}\{#MyAppExe}"; Description: "Abrir {#MyAppName}"; Flags: nowait 
 [UninstallRun]
 ; Cerrar la app (y la protección en tiempo real) antes de borrar sus archivos.
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM {#MyAppExe} /F"; Flags: runhidden; RunOnceId: "CerrarMikael"
+; Quitar los archivos señuelo anti-ransomware de Documentos, Escritorio e Imágenes.
+Filename: "{app}\mikael-cli.exe"; Parameters: "ransomware remove-decoys"; Flags: runhidden waituntilterminated; RunOnceId: "QuitarSenuelos"
 
 [Code]
 const

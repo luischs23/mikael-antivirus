@@ -698,7 +698,8 @@ def test_cli_realtime_reports_script_protection(
     config.write_text(
         "[quarantine]\n"
         f'dir = "{(tmp_path / "vault").as_posix()}"\n'
-        f'key_file = "{(tmp_path / "q.key").as_posix()}"\n',
+        f'key_file = "{(tmp_path / "q.key").as_posix()}"\n'
+        "[ransomware]\nenabled = false\n",  # sin señuelos en las carpetas reales
         encoding="utf-8",
     )
     args = ["--config", str(config), "--db", str(tmp_path / "rt.db")]

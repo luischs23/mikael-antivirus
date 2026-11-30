@@ -14,6 +14,7 @@ import logging
 import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import TracebackType
 
 import psutil
@@ -22,9 +23,12 @@ from engine.exclusions import ExclusionRules
 from engine.scan_targets import expand_env
 from protection.amsi_protocol import AmsiAction, AmsiRequest
 from protection.amsi_server import AmsiServer, AmsiServerError
+from protection.decoys import DecoyManager
 from protection.file_monitor import DEFAULT_SETTLE_SECONDS, FileMonitor
 from protection.handler import ScriptSample, ThreatHandler
 from protection.process_monitor import DEFAULT_INTERVAL, ProcessMonitor
+from protection.ransomware import RansomwareGuard
+from protection.ransomware_signals import DEFAULT_THRESHOLD, DEFAULT_WINDOW_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +47,13 @@ class RealtimeConfig:
     # ("amsi install"); sin ella, el servidor escucha pero nadie le pregunta.
     watch_scripts: bool = False
     amsi_pipe_name: str | None = None  # None = la del usuario actual (pruebas: otra)
+    # Anti-ransomware por comportamiento (desactivado salvo que se pida: crea señuelos).
+    watch_ransomware: bool = False
+    ransomware_folders: tuple[str, ...] = ()
+    ransomware_decoys: bool = True
+    ransomware_threshold: int = DEFAULT_THRESHOLD
+    ransomware_window: float = DEFAULT_WINDOW_SECONDS
+    decoy_manifest: Path | None = None  # sin manifiesto no hay señuelos
 
 
 def process_name(pid: int | None) -> str | None:
@@ -90,17 +101,36 @@ class RealtimeProtection:
         self.amsi_error: str | None = None
         if config.watch_scripts:
             self.amsi_server = AmsiServer(self._on_script, pipe_name=config.amsi_pipe_name)
+        self.ransomware: RansomwareGuard | None = None
+        if config.watch_ransomware:
+            decoys = (
+                DecoyManager(config.decoy_manifest, config.ransomware_folders)
+                if config.ransomware_decoys and config.decoy_manifest is not None
+                else None
+            )
+            self.ransomware = RansomwareGuard(
+                handler,
+                config.ransomware_folders,
+                decoys=decoys,
+                threshold=config.ransomware_threshold,
+                window=config.ransomware_window,
+                exclusions=config.exclusions,
+            )
 
     @property
     def is_running(self) -> bool:
         return any(
             m is not None and m.is_running
-            for m in (self.file_monitor, self.process_monitor, self.amsi_server)
+            for m in (self.file_monitor, self.process_monitor, self.amsi_server, self.ransomware)
         )
 
     @property
     def scripts_protected(self) -> bool:
         return self.amsi_server is not None and self.amsi_server.is_running
+
+    @property
+    def ransomware_protected(self) -> bool:
+        return self.ransomware is not None and self.ransomware.is_running
 
     def start(self) -> None:
         if self.file_monitor is not None:
@@ -113,6 +143,8 @@ class RealtimeProtection:
             except AmsiServerError as exc:
                 self.amsi_error = str(exc)
                 logger.warning("Protección de scripts (AMSI) desactivada: %s", exc)
+        if self.ransomware is not None:
+            self.ransomware.start()
         logger.info("Protección en tiempo real activada")
 
     def _on_script(self, request: AmsiRequest, pid: int | None) -> AmsiAction:
@@ -132,6 +164,8 @@ class RealtimeProtection:
         return AmsiAction.REPORTED if verdict.result.is_threat else AmsiAction.ALLOW
 
     def stop(self) -> None:
+        if self.ransomware is not None:
+            self.ransomware.stop()
         if self.amsi_server is not None:
             self.amsi_server.stop()
         if self.process_monitor is not None:

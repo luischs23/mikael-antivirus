@@ -32,6 +32,8 @@ ACTION_LABELS = {
     "quarantined": "En cuarentena",
     "process_terminated": "Proceso terminado",
     "blocked": "Ejecución bloqueada",
+    "process_suspended": "Proceso congelado",
+    "process_resumed": "Proceso reanudado",
     "failed": "Acción fallida",
 }
 SCAN_TYPE_LABELS = {"quick": "Rápido", "full": "Completo", "custom": "Personalizado"}
@@ -191,6 +193,28 @@ def confirm(parent: QWidget, title: str, text: str) -> bool:
         QMessageBox.StandardButton.No,
     )
     return answer == QMessageBox.StandardButton.Yes
+
+
+def ask_ransomware(parent: QWidget, text: str) -> bool | None:
+    """Proceso congelado por el anti-ransomware: ``True`` = terminar y aislar,
+    ``False`` = reanudar, ``None`` = cerrar sin decidir (sigue congelado).
+
+    Las pruebas reemplazan esta función para no abrir ventanas.
+    """
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Critical)
+    box.setWindowTitle("Posible ransomware detenido")
+    box.setText(text)
+    terminate = box.addButton("Terminar y aislar", QMessageBox.ButtonRole.DestructiveRole)
+    resume = box.addButton("Es mío: reanudar", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(terminate)
+    box.exec()
+    clicked = box.clickedButton()
+    if clicked is terminate:
+        return True
+    if clicked is resume:
+        return False
+    return None
 
 
 def show_error(parent: QWidget, title: str, text: str) -> None:

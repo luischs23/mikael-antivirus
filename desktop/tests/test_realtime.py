@@ -84,6 +84,9 @@ def rt_cli(tmp_path: Path) -> tuple[list[str], Path]:
         "watch_processes = false\n"
         # Sin AMSI: no abrir la tubería real del usuario (la prueban tests/test_amsi.py).
         "[amsi]\n"
+        "enabled = false\n"
+        # Sin anti-ransomware: no crear señuelos en las carpetas reales del usuario.
+        "[ransomware]\n"
         "enabled = false\n",
         encoding="utf-8",
     )

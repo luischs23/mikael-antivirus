@@ -19,6 +19,10 @@ con panel de administración (Next.js + Firebase). Monorepo.
 > analice el código de PowerShell, VBScript/JScript y macros de Office *antes* de que se
 > ejecute, y bloquea lo malicioso (`amsi install/status/test`).
 >
+> **Fase 14:** **anti-ransomware por comportamiento**: archivos señuelo y detección de
+> documentos que se cifran; el programa culpable se congela y el usuario decide si
+> terminarlo o reanudarlo (`ransomware status/kill/resume`).
+>
 > Compilar el instalador: [desktop/build/README.md](desktop/build/README.md).
 > Instrucciones de la web: [web/README.md](web/README.md).
 >
@@ -204,6 +208,7 @@ python main.py realtime --report-only    # solo avisa: no aísla ni termina proc
 python main.py realtime --no-processes   # solo carpetas
 python main.py realtime --no-files       # solo procesos (y scripts)
 python main.py realtime --no-scripts     # sin AMSI
+python main.py realtime --no-ransomware  # sin anti-ransomware
 ```
 
 | Vigila | Cómo | Qué hace con lo MALICIOSO |
@@ -211,6 +216,7 @@ python main.py realtime --no-scripts     # sin AMSI
 | **Archivos** nuevos, modificados o renombrados en Descargas, Escritorio, Documentos, `%TEMP%` e Inicio | watchdog (Windows avisa de cada cambio) | Lo aísla en cuarentena |
 | **Procesos** nuevos | psutil, cada 2 segundos | Termina el proceso y aísla su ejecutable |
 | **Scripts** de PowerShell, VBScript/JScript, macros de Office y .NET, *antes* de ejecutarse | AMSI (ver abajo) | Bloquea su ejecución |
+| **Ransomware**: programas que cifran tus documentos | Comportamiento + señuelos (ver abajo) | Lo congela y te pregunta |
 
 Lo **sospechoso** solo se notifica. Configuración en `[realtime]` de `config/settings.toml`
 (carpetas, patrones ignorados, intervalo, política de respuesta).
@@ -293,6 +299,58 @@ Decisiones y seguridad:
 - Limitación conocida: como la app se instala por usuario, el propio `mikael-cli.exe` que
   ejecuta `amsi install` está en una carpeta modificable. Una instalación para todo el
   equipo cerraría ese hueco; queda como mejora futura.
+
+### Anti-ransomware
+
+Cada ransomware nuevo tiene una firma distinta, pero todos **hacen** lo mismo: recorren
+tus carpetas y cifran los documentos. Mikael vigila Documentos, Escritorio e Imágenes
+(configurable en `[ransomware]`) y suma puntos por cada señal en una ventana de 10 s:
+
+| Señal | Puntos |
+|-------|--------|
+| Un **archivo señuelo** cambió de contenido o de nombre | 100 (alarma inmediata) |
+| Un señuelo desapareció | 60 |
+| Una extensión típica añadida (`informe.docx.locked`) | 35 |
+| Una nota de rescate (`HOW_TO_DECRYPT.txt`) | 30 |
+| Un documento cuyo contenido ya no es de su tipo y parece aleatorio (cifrado) | 20 |
+| Una extensión desconocida añadida (`informe.docx.x7k2`) | 10 |
+
+Con 100 puntos salta la alarma. Muchos cambios normales (`git`, compilar, descomprimir)
+no suman nada: solo cuentan cambios que delatan un cifrado.
+
+**Señuelos.** Dos archivos ocultos por carpeta (`!!!_mikael_senuelo.docx` y
+`zzz_mikael_senuelo.pdf`): muchos ransomware recorren las carpetas en orden alfabético,
+así que uno cae de los primeros. Nadie legítimo tiene motivos para tocarlos.
+
+**¿Quién fue?** Windows dice *qué* archivo cambió, pero no *quién* (eso exige un driver de
+kernel). Mikael anota cada segundo los bytes escritos por cada proceso (en una sola
+llamada a Windows, ~10 ms) y busca al que **empezó** a escribir mucho más que antes; no al
+que más escribe, porque una descarga grande escribe sin parar y es inocente. Después lo
+**verifica**: lo congela 1,5 s y, si siguen apareciendo documentos cifrados, no era él (se
+reanuda y se prueba el siguiente). Los procesos que no se dejan congelar (otro antivirus)
+se saltan.
+
+Cuando lo confirma, el programa queda **congelado** (no pierde nada) y la app pregunta:
+**Terminar y aislar** o **Es mío: reanudar** (p. ej. una copia de seguridad que cifra a
+propósito; no se volverá a detener en esta sesión). Desde la terminal:
+
+```powershell
+python main.py ransomware status          # carpetas y estado de los señuelos
+python main.py ransomware kill PID        # terminar y aislar su ejecutable
+python main.py ransomware resume PID      # reanudar
+python main.py ransomware remove-decoys   # quitar los señuelos (también al desinstalar)
+```
+
+Salvaguardas: nunca se congelan el propio Mikael ni procesos críticos de Windows; al
+terminar, no se aíslan intérpretes (`python.exe`, `powershell.exe`...): el culpable es el
+script que ejecutaban. Limitación: algunos archivos se cifran antes de que reaccione (en
+las pruebas, 5 de 40 con un archivo cada 0,15 s); por eso las copias de seguridad siguen
+siendo imprescindibles.
+
+Las pruebas usan un **simulador inerte** (`tests/ransomware_simulator.py`): solo crea sus
+propios archivos en una carpeta temporal y los sobrescribe con bytes aleatorios. No es
+malware: no cifra (no hay clave), no toca nada que no haya creado y se niega a funcionar
+fuera de `%TEMP%`.
 
 ### Actualización de firmas (Firebase)
 

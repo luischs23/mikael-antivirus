@@ -22,6 +22,7 @@ class ThreatOrigin(StrEnum):
     REALTIME_FILE = "realtime-file"
     REALTIME_PROCESS = "realtime-process"
     AMSI = "amsi"  # script analizado antes de ejecutarse (PowerShell, macros...)
+    RANSOMWARE = "ransomware"  # proceso detenido por comportamiento de ransomware
 
 
 @dataclass(frozen=True, slots=True)

@@ -28,6 +28,7 @@ class Preferences:
     realtime_enabled: bool = True
     watch_processes: bool = True
     scan_scripts: bool = True  # AMSI: PowerShell, macros...
+    ransomware_protection: bool = True
     auto_quarantine: bool = True
     notifications: bool = True
     minimize_to_tray: bool = True

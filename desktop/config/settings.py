@@ -36,6 +36,12 @@ DEFAULT_ALLOWED_LICENSES = (
     "CC0-1.0",
     "DRL-1.1",
 )
+# Carpetas que vigila el anti-ransomware (y donde van los señuelos).
+DEFAULT_RANSOMWARE_FOLDERS = (
+    r"%USERPROFILE%\Documents",
+    r"%USERPROFILE%\Desktop",
+    r"%USERPROFILE%\Pictures",
+)
 
 
 def is_frozen() -> bool:
@@ -113,6 +119,12 @@ class Settings:
     ml_model_file: Path | None
     amsi_enabled: bool
     amsi_block_malicious: bool
+    ransomware_enabled: bool
+    ransomware_folders: tuple[str, ...]
+    ransomware_decoys: bool
+    ransomware_threshold: int
+    ransomware_window: float
+    decoy_manifest: Path
     log_level: str
 
 
@@ -229,6 +241,11 @@ def load_settings(path: Path | None = None, env_path: Path | None = DEFAULT_ENV_
         raise SettingsError("ml.max_file_size_mb debe ser mayor que 0")
     ml_model_file = str(ml_cfg.get("model_file", "")).strip()
     amsi_cfg = raw.get("amsi", {})
+    ransom_cfg = raw.get("ransomware", {})
+    ransom_threshold = int(ransom_cfg.get("threshold", 100))
+    ransom_window = float(ransom_cfg.get("window_seconds", 10.0))
+    if ransom_threshold <= 0 or ransom_window <= 0:
+        raise SettingsError("ransomware.threshold y ransomware.window_seconds deben ser > 0")
 
     max_file_size = max_mb * _MIB if max_mb > 0 else None
     return Settings(
@@ -279,5 +296,12 @@ def load_settings(path: Path | None = None, env_path: Path | None = DEFAULT_ENV_
         ml_model_file=_data(ml_model_file) if ml_model_file else None,
         amsi_enabled=bool(amsi_cfg.get("enabled", True)),
         amsi_block_malicious=bool(amsi_cfg.get("block_malicious", True)),
+        ransomware_enabled=bool(ransom_cfg.get("enabled", True)),
+        ransomware_folders=_str_list(ransom_cfg, "folders", "ransomware")
+        or DEFAULT_RANSOMWARE_FOLDERS,
+        ransomware_decoys=bool(ransom_cfg.get("decoys", True)),
+        ransomware_threshold=ransom_threshold,
+        ransomware_window=ransom_window,
+        decoy_manifest=_data(str(ransom_cfg.get("decoy_manifest", "data/decoys.json"))),
         log_level=str(logging_cfg.get("level", "WARNING")).upper(),
     )

@@ -54,9 +54,14 @@ def services(gui_settings: Settings) -> Iterator[AppServices]:
         Signature(sha256=sha256_bytes(FAKE_MALWARE_BYTES), name=FAKE_MALWARE_NAME)
     )
     # En las pruebas no se vigilan procesos reales del equipo, ni se abre la tubería AMSI
-    # real del usuario (la prueban tests/test_amsi.py con nombres propios).
+    # real del usuario, ni se crean señuelos anti-ransomware en sus carpetas.
     svc.save_preferences(
-        Preferences(watch_processes=False, scan_scripts=False, notifications=False)
+        Preferences(
+            watch_processes=False,
+            scan_scripts=False,
+            ransomware_protection=False,
+            notifications=False,
+        )
     )
     yield svc
     svc.close()

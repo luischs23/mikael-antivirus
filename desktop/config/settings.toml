@@ -109,6 +109,23 @@ enabled = true
 # Bloquear lo MALICIOSO (firmas y reglas YARA). Lo SOSPECHOSO nunca se bloquea: solo se avisa.
 block_malicious = true
 
+[ransomware]
+# Protección anti-ransomware por COMPORTAMIENTO: detecta a un programa que cifra
+# documentos en estas carpetas, lo congela y te pregunta si terminarlo o reanudarlo.
+enabled = true
+folders = [
+    '%USERPROFILE%\Documents',
+    '%USERPROFILE%\Desktop',
+    '%USERPROFILE%\Pictures',
+]
+# Archivos señuelo ocultos en esas carpetas (la señal más fiable). Se quitan con
+# "python main.py ransomware remove-decoys" o al desinstalar.
+decoys = true
+# Puntos para dar la alarma (un señuelo tocado = 100; un documento cifrado = 20...).
+threshold = 100
+# Segundos en los que se suman las señales.
+window_seconds = 10
+
 [updates]
 # Actualizaciones de firmas desde Firebase. El proyecto se configura en desktop/.env
 # (FIREBASE_PROJECT_ID). Sin internet, la app sigue funcionando con las firmas locales.

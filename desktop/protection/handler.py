@@ -54,12 +54,14 @@ class ThreatSource(StrEnum):
     FILE = "file"
     PROCESS = "process"
     AMSI = "amsi"
+    RANSOMWARE = "ransomware"
 
 
 HISTORY_ORIGIN = {
     ThreatSource.FILE: ThreatOrigin.REALTIME_FILE,
     ThreatSource.PROCESS: ThreatOrigin.REALTIME_PROCESS,
     ThreatSource.AMSI: ThreatOrigin.AMSI,
+    ThreatSource.RANSOMWARE: ThreatOrigin.RANSOMWARE,
 }
 
 
@@ -67,6 +69,8 @@ class ThreatAction(StrEnum):
     REPORTED = "reported"
     QUARANTINED = "quarantined"
     PROCESS_TERMINATED = "process_terminated"
+    PROCESS_SUSPENDED = "process_suspended"
+    PROCESS_RESUMED = "process_resumed"
     BLOCKED = "blocked"
     FAILED = "failed"
 
@@ -89,6 +93,7 @@ class ThreatEvent:
     process_name: str | None = None
     quarantine_id: str | None = None
     error: str | None = None
+    incident_id: str | None = None  # ransomware: para decidir después (terminar/reanudar)
 
     @property
     def verdict(self) -> Verdict:
@@ -369,6 +374,29 @@ class ThreatHandler:
                 return False
             self._recent_script_events[key] = now
             return True
+
+    # ---------------------------------------------------------------- ransomware
+
+    def report(self, event: ThreatEvent) -> ThreatEvent:
+        """Registra y avisa de un evento construido fuera (guardián anti-ransomware)."""
+        return self._emit(event)
+
+    def quarantine_path(
+        self, path: str, threat_name: str, details: str = ""
+    ) -> tuple[tuple[ThreatAction, ...], str | None, str | None]:
+        """Aísla un archivo concreto si la política lo permite.
+
+        Devuelve (acciones, id_cuarentena, error), como ``_respond``.
+        """
+        if not self._policy.quarantine_malicious or self._quarantine is None:
+            return (), None, None
+        try:
+            with self._lock:
+                entry = self._quarantine.quarantine_file(path, threat_name, details=details)
+        except QuarantineError as exc:
+            logger.error("No se pudo aislar %s: %s", path, exc)
+            return (ThreatAction.FAILED,), None, str(exc)
+        return (ThreatAction.QUARANTINED,), entry.id, None
 
     # ---------------------------------------------------------------- internos
 

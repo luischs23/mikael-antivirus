@@ -17,6 +17,7 @@ from engine.quarantine import QuarantineError, QuarantineManager
 from engine.signatures import SignatureStore
 from gui.services import AppServices
 from protection.handler import ThreatEvent, ThreatHandler
+from protection.ransomware import GuardError
 from protection.realtime import RealtimeProtection
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,17 @@ class RealtimeService(QObject):
         if self.is_running:
             self.stop()
             self.start()
+
+    def resolve_ransomware(self, incident_id: str, terminate: bool) -> str:
+        """Decisión del usuario sobre un proceso congelado. Devuelve el mensaje a mostrar.
+
+        Raises:
+            GuardError: si el incidente ya no existe o la acción falló.
+        """
+        guard = self._protection.ransomware if self._protection is not None else None
+        if guard is None:
+            raise GuardError("La protección anti-ransomware no está activa")
+        return guard.resolve(incident_id, terminate).message
 
     def _from_worker_thread(self, event: ThreatEvent) -> None:
         # Se ejecuta en un hilo de los monitores: solo emitir, nada de widgets.

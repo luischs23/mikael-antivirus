@@ -90,6 +90,14 @@ class SettingsView(QWidget):
         form.addRow(self.realtime_check)
         form.addRow(self.processes_check)
         form.addRow(self.scripts_check)
+        self.ransomware_check = QCheckBox(
+            "Detener programas que cifren mis documentos (anti-ransomware)"
+        )
+        self.ransomware_check.setToolTip(
+            "Vigila Documentos, Escritorio e Imágenes y deja archivos señuelo ocultos. "
+            "Si un programa empieza a cifrar, se congela y te pregunta qué hacer."
+        )
+        form.addRow(self.ransomware_check)
         form.addRow(self.auto_quarantine_check)
         layout.addWidget(protection)
 
@@ -193,6 +201,7 @@ class SettingsView(QWidget):
         self.realtime_check.setChecked(prefs.realtime_enabled)
         self.processes_check.setChecked(prefs.watch_processes)
         self.scripts_check.setChecked(prefs.scan_scripts)
+        self.ransomware_check.setChecked(prefs.ransomware_protection)
         self.auto_quarantine_check.setChecked(prefs.auto_quarantine)
         self.heuristics_check.setChecked(prefs.heuristics_enabled)
         self.threshold_spin.setValue(prefs.heuristics_threshold)
@@ -245,6 +254,7 @@ class SettingsView(QWidget):
             realtime_enabled=self.realtime_check.isChecked(),
             watch_processes=self.processes_check.isChecked(),
             scan_scripts=self.scripts_check.isChecked(),
+            ransomware_protection=self.ransomware_check.isChecked(),
             auto_quarantine=self.auto_quarantine_check.isChecked(),
             notifications=self.notifications_check.isChecked(),
             minimize_to_tray=self.tray_check.isChecked(),

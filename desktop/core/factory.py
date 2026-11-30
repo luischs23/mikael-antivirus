@@ -24,6 +24,7 @@ from engine.scan_targets import ScanTarget, ScanType, full_scan_targets, quick_s
 from engine.scanner import ScanOptions
 from engine.signatures import SignatureLookup, SignatureStore
 from engine.yara_engine import YaraEngine, YaraUnavailableError
+from protection.decoys import DecoyManager
 from protection.handler import ResponsePolicy
 from protection.realtime import RealtimeConfig, expand_watch_paths
 from updater.signature_updater import FirestoreReader, SignatureUpdater
@@ -55,6 +56,7 @@ def apply_preferences(settings: Settings, prefs: Preferences) -> Settings:
         heuristics_threshold=prefs.heuristics_threshold,
         realtime_watch_processes=prefs.watch_processes,
         amsi_enabled=prefs.scan_scripts,
+        ransomware_enabled=prefs.ransomware_protection,
         realtime_quarantine_malicious=prefs.auto_quarantine,
         realtime_terminate_malicious=prefs.auto_quarantine,
         exclude_paths=(*settings.exclude_paths, *extra_paths),
@@ -232,6 +234,7 @@ def build_realtime_config(
     watch_files: bool = True,
     watch_processes: bool = True,
     watch_scripts: bool = True,
+    watch_ransomware: bool = True,
 ) -> RealtimeConfig:
     return RealtimeConfig(
         watch_paths=tuple(expand_watch_paths(settings.realtime_watch)),
@@ -243,4 +246,15 @@ def build_realtime_config(
         scan_running_on_start=settings.realtime_scan_running_on_start,
         max_file_size=settings.max_file_size,
         exclusions=build_exclusions(settings, realtime=True),
+        watch_ransomware=settings.ransomware_enabled and watch_ransomware,
+        ransomware_folders=tuple(expand_watch_paths(settings.ransomware_folders)),
+        ransomware_decoys=settings.ransomware_decoys,
+        ransomware_threshold=settings.ransomware_threshold,
+        ransomware_window=settings.ransomware_window,
+        decoy_manifest=settings.decoy_manifest,
     )
+
+
+def build_decoy_manager(settings: Settings) -> DecoyManager:
+    """Señuelos de las carpetas configuradas (para la CLI y el desinstalador)."""
+    return DecoyManager(settings.decoy_manifest, expand_watch_paths(settings.ransomware_folders))

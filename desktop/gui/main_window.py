@@ -38,6 +38,7 @@ from gui.workers.realtime_service import RealtimeService
 from gui.workers.scan_worker import ScanController, ScanOutcome
 from gui.workers.task_runner import TaskRunner
 from protection.handler import ThreatAction, ThreatEvent, ThreatSource
+from protection.ransomware import GuardError
 from updater.signature_updater import UpdateResult
 from updater.telemetry import send_report
 
@@ -220,6 +221,9 @@ class MainWindow(QMainWindow):
             detected_at=event.timestamp,
         )
         self._refresh_visible()
+        if event.source is ThreatSource.RANSOMWARE:
+            self._on_ransomware(event)
+            return
         malicious = event.verdict is Verdict.MALICIOUS
         kind = "Script" if event.source is ThreatSource.AMSI else "Archivo"
         if ThreatAction.QUARANTINED in event.actions:
@@ -235,6 +239,46 @@ class MainWindow(QMainWindow):
             f"{', '.join(event.result.threat_names)}\n{event.path}\n{what}",
             critical=malicious,
         )
+
+    def _on_ransomware(self, event: ThreatEvent) -> None:
+        """Proceso congelado: avisar y preguntar qué hacer con él."""
+        if ThreatAction.PROCESS_SUSPENDED not in event.actions or event.incident_id is None:
+            # Sin culpable identificado, o Windows no dejó congelarlo: solo avisar. (Los
+            # eventos de "terminado"/"reanudado" son el resultado de una decisión ya tomada.)
+            if event.pid is None or ThreatAction.FAILED in event.actions:
+                self.notify(
+                    "Posible ransomware",
+                    f"{event.result.detections[0].details}\n{event.error or ''}",
+                    critical=True,
+                )
+            return
+        details = event.result.detections[0].details if event.result.detections else ""
+        self.notify(
+            "Posible ransomware detenido",
+            f"{event.process_name} (PID {event.pid}) se congeló.",
+            critical=True,
+        )
+        decision = common.ask_ransomware(
+            self,
+            f"Mikael congeló <b>{event.process_name}</b> (PID {event.pid}) porque estaba "
+            f"modificando tus documentos como lo hace un ransomware.<br><br>{details}"
+            f"<br><br>Programa: {event.path}<br><br>"
+            "Si no lo reconoces, termínalo. Si es tuyo (una copia de seguridad, un "
+            "compresor, un programa que cifra a propósito), reanúdalo.",
+        )
+        if decision is None:
+            self.notify(
+                "Proceso congelado",
+                f"{event.process_name} sigue congelado. Decide con: mikael-cli ransomware "
+                f"kill {event.pid}  o  resume {event.pid}",
+            )
+            return
+        try:
+            message = self.realtime.resolve_ransomware(event.incident_id, terminate=decision)
+        except GuardError as exc:
+            common.show_error(self, "Anti-ransomware", str(exc))
+            return
+        self.notify("Anti-ransomware", message)
 
     @Slot(object)
     def _on_scan_completed(self, outcome: ScanOutcome) -> None:

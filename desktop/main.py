@@ -10,6 +10,8 @@ Uso (desde la carpeta desktop/):
     python main.py update [--check|--rollback]  # firmas desde Firebase
     python main.py amsi status | install | uninstall | test   # protección de scripts
     python main.py ransomware status | create-decoys | remove-decoys | resume | kill
+    python main.py web check URL | origin ARCHIVO | install-host | status
+    python main.py email scan CORREO.eml|BUZÓN|CARPETA [--thunderbird]
 
 Códigos de salida de los escaneos: 0 = limpio, 1 = amenazas, 2 = error de uso,
 130 = cancelado con Ctrl+C.
@@ -44,8 +46,10 @@ from config.settings import DESKTOP_DIR, Settings, SettingsError, load_settings
 from core import factory
 from database.db import DatabaseError, connect
 from engine.detection import DetectionEngine, Verdict
+from engine.email_scan import ISSUE_LABELS, is_mbox, iter_mbox, thunderbird_mailboxes
 from engine.hash_analyzer import FileAccessError, sha256_file
-from engine.history import History
+from engine.history import History, ThreatOrigin
+from engine.mark_of_web import read_origin
 from engine.quarantine import (
     QuarantineEntry,
     QuarantineError,
@@ -61,7 +65,7 @@ from engine.scan_targets import (
 )
 from engine.scanner import Scanner, ScanPhase, ScanProgress, ScanReport
 from engine.signatures import InvalidSignatureError, Signature, SignatureStore
-from protection import amsi_registration
+from protection import amsi_registration, browser_hosts
 from protection.amsi_protocol import AmsiAction, AmsiRequest, ProtocolError
 from protection.amsi_server import AmsiServerError
 from protection.amsi_server import query as amsi_query
@@ -82,7 +86,10 @@ from updater.feeds import (
     FeedResult,
     count_rules,
     deduplicate,
+    deduplicate_domains,
+    fetch_blocklistproject,
     fetch_malwarebazaar,
+    fetch_phishing_database,
     fetch_yaraforge,
     read_hash_list,
 )
@@ -135,6 +142,12 @@ ransomware_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(ransomware_app, name="ransomware")
+web_app = typer.Typer(
+    help="Protección web: extensión del navegador y dominios maliciosos.", no_args_is_help=True
+)
+app.add_typer(web_app, name="web")
+email_app = typer.Typer(help="Analizar correos (.eml) y buzones de Thunderbird.")
+app.add_typer(email_app, name="email")
 
 MlModelOption = Annotated[
     Path | None,
@@ -1240,6 +1253,8 @@ def _print_manifest(output: Path, manifest: PackageManifest) -> None:
     )
     if manifest.ml_model_id:
         console.print(f"  Modelo de aprendizaje automático: {manifest.ml_model_id}")
+    if manifest.domain_count:
+        console.print(f"  Dominios maliciosos: {manifest.domain_count}")
     if manifest.signature is None:
         console.print("[yellow]  Sin firma digital (usa --sign-key para firmarlo).[/yellow]")
     console.print(
@@ -1302,8 +1317,23 @@ def signatures_sync_feeds(
             result.merge(read_hash_list(path))
         except (OSError, UnicodeDecodeError) as exc:
             problems.append((entry, str(exc)))
+    if settings.feeds_phishing_database:
+        console.print("Descargando dominios de Phishing.Database…")
+        try:
+            result.merge(fetch_phishing_database())
+        except FeedError as exc:
+            problems.append(("Phishing.Database", str(exc)))
+    if settings.feeds_blocklistproject_confirmed:
+        console.print("Descargando The Block List Project…")
+        try:
+            result.merge(fetch_blocklistproject(True))
+        except FeedError as exc:
+            problems.append(("The Block List Project", str(exc)))
+    else:
+        console.print("[dim]The Block List Project desactivado (licencia sin verificar).[/dim]")
 
     signatures = deduplicate(result.signatures, settings.feeds_max_signatures)
+    domains = deduplicate_domains(result.domains, settings.feeds_max_domains)
     table = Table(title="Fuentes incluidas")
     table.add_column("Fuente")
     table.add_column("Licencia")
@@ -1312,7 +1342,8 @@ def signatures_sync_feeds(
     console.print(table)
     console.print(
         f"{len(signatures)} firmas · {count_rules(result.rules.values())} reglas YARA "
-        f"(en {len(result.rules)} grupos) · {len(result.excluded)} exclusiones"
+        f"(en {len(result.rules)} grupos) · {len(domains)} dominios · "
+        f"{len(result.excluded)} exclusiones"
     )
     for source, reason in result.excluded:
         console.print(f"  [dim]excluida[/dim] {source}: {reason}")
@@ -1320,7 +1351,7 @@ def signatures_sync_feeds(
         err_console.print(f"[yellow]Aviso ({source}):[/yellow] {reason}")
     if dry_run:
         return
-    if not signatures and not result.rules:
+    if not signatures and not result.rules and not domains:
         err_console.print("[red]Error:[/red] ninguna fuente aportó datos; no se crea el paquete.")
         raise typer.Exit(EXIT_ERROR)
 
@@ -1335,11 +1366,212 @@ def signatures_sync_feeds(
             key,
             extra_info={"sources": sources},
             ml_model=_read_ml_model(ml_model),
+            domains=domains,
         )
     except PackageError as exc:
         err_console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(EXIT_ERROR) from exc
     _print_manifest(output, manifest)
+
+
+# --------------------------------------------------------------------------- web
+
+
+def _url_reputation(app_ctx: AppContext) -> tuple[sqlite3.Connection, Any]:
+    conn = app_ctx.open_db()
+    return conn, factory.build_url_reputation(app_ctx.settings, SignatureStore(conn))
+
+
+@web_app.command("check")
+def web_check(
+    ctx: typer.Context, urls: Annotated[list[str], typer.Argument(help="URLs o dominios.")]
+) -> None:
+    """Comprueba si unas URLs están en la lista de dominios maliciosos."""
+    conn, reputation = _url_reputation(_ctx(ctx))
+    try:
+        if SignatureStore(conn).count_domains() == 0:
+            console.print(
+                "[yellow]El paquete de firmas instalado no trae lista de dominios.[/yellow]"
+            )
+        malicious = 0
+        for url in urls:
+            verdict = reputation.check(url)
+            if verdict.host is None:
+                console.print(f"[dim]inválida[/dim]  {escape(url)}")
+            elif verdict.allowed:
+                console.print(f"[green]permitida[/green] {escape(url)} (lista blanca)")
+            elif verdict.matched:
+                malicious += 1
+                console.print(
+                    f"[red]MALICIOSA[/red] {escape(url)} (dominio en la lista: {verdict.matched})"
+                )
+            else:
+                console.print(f"[green]limpia[/green]    {escape(url)}")
+    finally:
+        conn.close()
+    if malicious:
+        raise typer.Exit(EXIT_THREATS)
+
+
+@web_app.command("origin")
+def web_origin(
+    ctx: typer.Context,
+    files: Annotated[list[Path], typer.Argument(exists=True, dir_okay=False, help="Archivos.")],
+) -> None:
+    """Muestra de dónde se descargó un archivo (Mark of the Web) y si ese sitio es malicioso."""
+    conn, reputation = _url_reputation(_ctx(ctx))
+    try:
+        for path in files:
+            origin = read_origin(path)
+            if origin is None or not origin.urls:
+                console.print(f"{escape(str(path))}: [dim]sin marca de origen[/dim]")
+                continue
+            console.print(f"[bold]{escape(str(path))}[/bold] (zona {origin.zone})")
+            for url in origin.urls:
+                verdict = reputation.check(url)
+                state = "[red]MALICIOSO[/red]" if verdict.matched else "[green]limpio[/green]"
+                console.print(f"  {state} {escape(url)}")
+    finally:
+        conn.close()
+
+
+@web_app.command("install-host")
+def web_install_host(ctx: typer.Context) -> None:
+    """Registra el puente de Mikael en Chrome y Edge (no requiere administrador)."""
+    data_dir = _ctx(ctx).settings.db_path.parent
+    try:
+        launcher = browser_hosts.launcher_path(data_dir)
+        manifest = browser_hosts.install(data_dir, launcher)
+    except (browser_hosts.BrowserHostError, OSError) as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+    console.print(f"[green]✔[/green] Puente registrado en Chrome y Edge ({escape(str(manifest))}).")
+    console.print(
+        "\nAhora carga la extensión (solo una vez):\n"
+        "  1. Abre chrome://extensions (o edge://extensions) y activa el [bold]modo "
+        "desarrollador[/bold].\n"
+        "  2. Pulsa [bold]Cargar descomprimida[/bold] y elige la carpeta:\n"
+        f"     {escape(str(browser_hosts.extension_dir()))}\n"
+        f"  3. Comprueba que su identificador es {browser_hosts.EXTENSION_ID}."
+    )
+
+
+@web_app.command("uninstall-host")
+def web_uninstall_host() -> None:
+    """Quita el puente de Chrome y Edge."""
+    try:
+        found = browser_hosts.uninstall()
+    except browser_hosts.BrowserHostError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+    console.print("Puente eliminado." if found else "El puente no estaba instalado.")
+
+
+@web_app.command("status")
+def web_status(ctx: typer.Context) -> None:
+    """Estado de la protección web: puente, extensión y lista de dominios."""
+    settings = _ctx(ctx).settings
+    console.print(
+        "Protección web: " + ("[green]activada[/green]" if settings.web_enabled else "desactivada")
+    )
+    table = Table(title="Puente del navegador")
+    table.add_column("Navegador")
+    table.add_column("Estado")
+    for item in browser_hosts.status():
+        state = (
+            "[green]registrado[/green]"
+            if item.ok
+            else ("[red]roto[/red]" if item.manifest else "[yellow]no registrado[/yellow]")
+        )
+        table.add_row(item.browser, state)
+    console.print(table)
+    console.print(f"Extensión: {escape(str(browser_hosts.extension_dir()))}")
+    console.print(f"Identificador esperado: {browser_hosts.EXTENSION_ID}")
+    conn = _ctx(ctx).open_db()
+    try:
+        count = SignatureStore(conn).count_domains()
+    finally:
+        conn.close()
+    console.print(f"Dominios maliciosos en el paquete de firmas: {count}")
+
+
+# --------------------------------------------------------------------------- correo
+
+
+def _email_sources(paths: list[Path], thunderbird: bool) -> list[Path]:
+    sources: list[Path] = []
+    for path in paths:
+        if path.is_dir():
+            sources += sorted(p for p in path.rglob("*") if p.suffix.lower() == ".eml")
+            sources += sorted(p for p in path.rglob("*") if is_mbox(p))
+        else:
+            sources.append(path)
+    if thunderbird:
+        sources += thunderbird_mailboxes()
+    return list(dict.fromkeys(sources))
+
+
+def _messages(path: Path) -> list[tuple[str, bytes]]:
+    if path.suffix.lower() == ".eml":
+        return [(str(path), path.read_bytes())]
+    return [(f"{path} #{number}", data) for number, data in iter_mbox(path)]
+
+
+@email_app.command("scan")
+def email_scan_command(
+    ctx: typer.Context,
+    paths: Annotated[
+        list[Path] | None,
+        typer.Argument(exists=True, help="Correos .eml, buzones mbox o carpetas."),
+    ] = None,
+    thunderbird: Annotated[
+        bool, typer.Option("--thunderbird", help="Añadir los buzones de Thunderbird.")
+    ] = False,
+) -> None:
+    """Analiza correos: adjuntos (motor completo) y enlaces (phishing)."""
+    app_ctx = _ctx(ctx)
+    sources = _email_sources(paths or [], thunderbird)
+    if not sources:
+        err_console.print("[red]Error:[/red] no hay correos que analizar (¿falta la ruta?).")
+        raise typer.Exit(EXIT_ERROR)
+    conn = app_ctx.open_db()
+    messages = threats = 0
+    try:
+        engine = build_detection_engine(app_ctx.settings, SignatureStore(conn))
+        history = History(conn)
+        for source in sources:
+            try:
+                items = _messages(source)
+            except OSError as exc:
+                err_console.print(f"[yellow]No se pudo leer {escape(str(source))}:[/yellow] {exc}")
+                continue
+            for label, data in items:
+                messages += 1
+                report, result = engine.analyze_email(label, data)
+                if not result.is_threat:
+                    continue
+                threats += 1
+                history.record_threat(result, ThreatOrigin.SCAN)
+                color = "red" if result.verdict is Verdict.MALICIOUS else "yellow"
+                console.print(
+                    f"[{color}]{_VERDICT_LABELS[result.verdict]}[/{color}] {escape(label)}\n"
+                    f"   Asunto: {escape(report.email.subject or '(sin asunto)')} · "
+                    f"De: {escape(report.email.sender or '?')}"
+                )
+                for attachment, found in report.infected_attachments:
+                    console.print(
+                        f"   Adjunto [bold]{escape(attachment.name)}[/bold]: "
+                        f"{escape(', '.join(found.threat_names))}"
+                    )
+                for finding in report.links:
+                    console.print(
+                        f"   Enlace: {ISSUE_LABELS[finding.issue]} — {escape(finding.detail)}"
+                    )
+    finally:
+        conn.close()
+    console.print(f"\n{messages} correos analizados · {threats} con amenazas")
+    if threats:
+        raise typer.Exit(EXIT_THREATS)
 
 
 # --------------------------------------------------------------------------- ml

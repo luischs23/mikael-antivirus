@@ -41,6 +41,7 @@ Resultado:
 | Datos: base, cuarentena, clave, registros | `%LOCALAPPDATA%\MikaelAntivirus` |
 | Inicio con Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` → `MikaelAntivirus` |
 | Señuelos anti-ransomware (ocultos; se quitan al desinstalar) | `!!!_mikael_senuelo.docx` y `zzz_mikael_senuelo.pdf` en Documentos, Escritorio e Imágenes |
+| Puente de la extensión del navegador | `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.mikael.antivirus` (y el de Edge) → `%LOCALAPPDATA%\MikaelAntivirus\data\com.mikael.antivirus.json` → `mikael-web-host.exe` |
 | Proveedor AMSI (casilla opcional, pide administrador) | `C:\Program Files\Mikael Antivirus\AMSI\{x64,x86}\MikaelAmsi.dll` + `HKLM\SOFTWARE\Microsoft\AMSI\Providers` |
 
 Al desinstalar se pregunta si borrar los datos. Por defecto se conservan, porque la

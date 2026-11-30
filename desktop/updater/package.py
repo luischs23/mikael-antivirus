@@ -40,6 +40,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 from engine.signatures import Signature
+from engine.url_reputation import domain_hash, normalize_domain
 from engine.yara_engine import YaraEngine, is_available
 
 PACKAGE_FORMAT_VERSION = 1
@@ -64,6 +65,11 @@ CREATE TABLE ml_model (
     id   INTEGER PRIMARY KEY CHECK (id = 1),
     data BLOB NOT NULL
 );
+-- Dominios maliciosos (phishing, malware): el hash de 64 bits de cada dominio (ver
+-- engine/url_reputation.py). Un entero como clave primaria es lo más compacto en SQLite.
+CREATE TABLE url_blocklist (
+    hash INTEGER PRIMARY KEY
+);
 """
 
 
@@ -78,6 +84,7 @@ class PackageInfo:
     rule_count: int
     created_at: str
     ml_model_id: str | None = None
+    domain_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +99,7 @@ class PackageManifest:
     created_at: str
     signature: str | None = None  # Ed25519 en base64 (opcional)
     ml_model_id: str | None = None
+    domain_count: int = 0
 
 
 # =============================================================================
@@ -189,12 +197,14 @@ def build_package(
     private_key: Ed25519PrivateKey | None = None,
     extra_info: Mapping[str, str] | None = None,
     ml_model: bytes | None = None,
+    domains: Iterable[str] = (),
 ) -> PackageManifest:
     """Crea un paquete de firmas en ``output`` y devuelve su manifiesto.
 
     ``extra_info``: datos adicionales para ``package_info`` (p. ej. ``sources`` con la
     atribución y licencia de cada fuente, en JSON).
     ``ml_model``: modelo de aprendizaje automático (``MlModel.to_bytes()``).
+    ``domains``: dominios maliciosos (se normalizan; los inválidos se descartan).
 
     Raises:
         PackageError: versión inválida, reglas YARA que no compilan o modelo inválido.
@@ -220,6 +230,10 @@ def build_package(
         if ml_model is not None:
             conn.execute("INSERT INTO ml_model (id, data) VALUES (1, ?)", (ml_model,))
         conn.executemany(
+            "INSERT OR IGNORE INTO url_blocklist (hash) VALUES (?)",
+            ((domain_hash(d),) for d in (normalize_domain(x) for x in domains) if d),
+        )
+        conn.executemany(
             "INSERT INTO package_info (key, value) VALUES (?, ?)",
             [
                 ("format_version", str(PACKAGE_FORMAT_VERSION)),
@@ -230,6 +244,7 @@ def build_package(
         )
         conn.commit()
         sig_count = int(conn.execute("SELECT COUNT(*) FROM signatures").fetchone()[0])
+        domain_count = int(conn.execute("SELECT COUNT(*) FROM url_blocklist").fetchone()[0])
         conn.execute("VACUUM")  # archivo compacto
     finally:
         conn.close()
@@ -245,6 +260,7 @@ def build_package(
         created_at=created_at,
         signature=sign_digest(private_key, sha256) if private_key else None,
         ml_model_id=ml_model_id,
+        domain_count=domain_count,
     )
 
 
@@ -299,6 +315,13 @@ def validate_package(path: Path, expected_version: int | None = None) -> Package
             if "ml_model" in tables
             else None
         )
+        # Los paquetes anteriores a la Fase 15 no traen dominios. No hace falta validar su
+        # tipo: en una columna INTEGER PRIMARY KEY, SQLite solo admite enteros.
+        domain_count = (
+            int(conn.execute("SELECT COUNT(*) FROM url_blocklist").fetchone()[0])
+            if "url_blocklist" in tables
+            else 0
+        )
     finally:
         conn.close()
 
@@ -309,4 +332,5 @@ def validate_package(path: Path, expected_version: int | None = None) -> Package
         rule_count=len(rules),
         created_at=str(info.get("created_at", "")),
         ml_model_id=_check_ml_model(bytes(model_row[0])) if model_row else None,
+        domain_count=domain_count,
     )

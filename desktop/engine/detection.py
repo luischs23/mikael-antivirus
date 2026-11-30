@@ -25,15 +25,19 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from engine.email_scan import ISSUE_LABELS, ISSUE_THREATS, EmailReport, LinkIssue, scan_email
 from engine.hash_analyzer import (
     DEFAULT_CHUNK_SIZE,
     DEFAULT_HEAD_SIZE,
     FileSample,
     from_long_path,
     read_file_sample,
+    sha256_bytes,
 )
 from engine.heuristics import HeuristicEngine
+from engine.mark_of_web import read_origin
 from engine.signatures import SignatureLookup
+from engine.url_reputation import UrlReputation
 from engine.yara_engine import SEVERITY_MALICIOUS, YaraEngine
 
 if TYPE_CHECKING:  # import diferido: numpy/pefile solo se cargan si hay modelo
@@ -45,7 +49,10 @@ ENGINE_HASH = "hash"
 ENGINE_YARA = "yara"
 ENGINE_HEURISTIC = "heuristic"
 ENGINE_ML = "ml"
+ENGINE_WEB = "web"
+ENGINE_EMAIL = "email"
 ML_THREAT_NAME = "ML.PE.Sospechoso"
+WEB_SOURCE_THREAT = "Web.MaliciousSource"
 
 DEFAULT_CONTENT_LIMIT = 64 * 1024 * 1024  # 64 MiB en memoria como máximo por archivo
 
@@ -98,21 +105,33 @@ class DetectionEngine:
         chunk_size: int = DEFAULT_CHUNK_SIZE,
         content_limit: int = DEFAULT_CONTENT_LIMIT,
         ml: MlDetector | None = None,
+        urls: UrlReputation | None = None,
+        scan_email: bool = False,
     ) -> None:
         self._signatures = signatures
         self._yara = yara
         self._heuristics = heuristics
         self._ml = ml
+        self._urls = urls
+        self._scan_email = scan_email
         self._chunk_size = chunk_size
         # Solo hace falta guardar el contenido si algún motor lo va a usar.
-        self._content_limit = content_limit if (yara or heuristics or ml) else 0
+        needs_content = yara or heuristics or ml or scan_email
+        self._content_limit = content_limit if needs_content else 0
 
     @property
     def ml(self) -> MlDetector | None:
         return self._ml
 
+    @property
+    def urls(self) -> UrlReputation | None:
+        return self._urls
+
     def analyze_file(self, path: str | os.PathLike[str]) -> DetectionResult:
         """Lee el archivo una vez y lo evalúa con todos los motores activos.
+
+        Además de su contenido: de dónde se descargó (Mark of the Web) y, si es un
+        correo ``.eml``, sus adjuntos y enlaces.
 
         Raises:
             FileAccessError: si el archivo no se puede leer.
@@ -123,10 +142,28 @@ class DetectionEngine:
             keep_limit=self._content_limit,
             head_size=DEFAULT_HEAD_SIZE if self._heuristics else 0,
         )
-        return self.analyze_sample(from_long_path(os.fspath(path)), sample)
+        display = from_long_path(os.fspath(path))
+        detections = self._collect(display, sample)
+        if not any(d.engine == ENGINE_HASH for d in detections):
+            detections += self._check_origin(os.fspath(path))
+            if self._scan_email and sample.data is not None and display.lower().endswith(".eml"):
+                detections += self._check_email(display, sample.data)
+        return self._result(display, sample.sha256, detections)
 
     def analyze_sample(self, path: str, sample: FileSample) -> DetectionResult:
         """Evalúa un archivo ya leído (no toca el disco)."""
+        return self._result(path, sample.sha256, self._collect(path, sample))
+
+    def analyze_bytes(self, label: str, data: bytes) -> DetectionResult:
+        """Evalúa un contenido en memoria (p. ej. el adjunto de un correo)."""
+        sample = FileSample(sha256_bytes(data), len(data), data[:DEFAULT_HEAD_SIZE], data)
+        return self.analyze_sample(label, sample)
+
+    def scan_email_bytes(self, label: str, data: bytes) -> EmailReport:
+        """Analiza un correo: adjuntos por el motor y enlaces por la lista de dominios."""
+        return scan_email(data, self.analyze_bytes, self._urls, label)
+
+    def _collect(self, path: str, sample: FileSample) -> list[Detection]:
         detections: list[Detection] = []
 
         hash_hit = self._check_hash(sample.sha256)
@@ -143,8 +180,38 @@ class DetectionEngine:
                 ml_hit = self._check_ml(sample.data)
                 if ml_hit is not None:
                     detections.append(ml_hit)
+        return detections
 
-        return self._result(path, sample.sha256, detections)
+    def _check_origin(self, path: str) -> list[Detection]:
+        """¿Se descargó de un dominio malicioso conocido? (SOSPECHOSO: es una pista)."""
+        if self._urls is None:
+            return []
+        origin = read_origin(path)
+        if origin is None:
+            return []
+        for url in origin.urls:
+            verdict = self._urls.check(url)
+            if verdict.matched:
+                return [
+                    Detection(
+                        engine=ENGINE_WEB,
+                        threat_name=WEB_SOURCE_THREAT,
+                        verdict=Verdict.SUSPICIOUS,
+                        details=(
+                            f"Descargado de {verdict.host}, dominio en la lista de sitios "
+                            f"maliciosos ({verdict.matched}). Origen: {url}"
+                        ),
+                    )
+                ]
+        return []
+
+    def _check_email(self, label: str, data: bytes) -> list[Detection]:
+        return email_detections(self.scan_email_bytes(label, data))
+
+    def analyze_email(self, label: str, data: bytes) -> tuple[EmailReport, DetectionResult]:
+        """Analiza un correo y lo resume como un resultado más (para la CLI)."""
+        report = self.scan_email_bytes(label, data)
+        return report, self._result(label, sha256_bytes(data), email_detections(report))
 
     def analyze_hash(self, path: str, sha256: str) -> DetectionResult:
         """Evalúa solo un hash ya calculado (no toca el disco)."""
@@ -219,3 +286,25 @@ class DetectionEngine:
         return DetectionResult(
             path=path, sha256=sha256, verdict=verdict, detections=tuple(detections)
         )
+
+
+def email_detections(report: EmailReport) -> list[Detection]:
+    """Hallazgos de un correo: los de cada adjunto y uno por tipo de enlace sospechoso."""
+    detections = [
+        Detection(d.engine, d.threat_name, d.verdict, f"Adjunto «{attachment.name}»: {d.details}")
+        for attachment, result in report.infected_attachments
+        for d in result.detections
+    ]
+    by_issue: dict[LinkIssue, list[str]] = {}
+    for finding in report.links:
+        by_issue.setdefault(finding.issue, []).append(finding.detail)
+    for issue, details in by_issue.items():
+        detections.append(
+            Detection(
+                engine=ENGINE_EMAIL,
+                threat_name=ISSUE_THREATS[issue],
+                verdict=Verdict.SUSPICIOUS,
+                details=f"{ISSUE_LABELS[issue]} ({len(details)}), p. ej. {details[0]}",
+            )
+        )
+    return detections

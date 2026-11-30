@@ -64,12 +64,16 @@ Source: "dist\MikaelAntivirus\*"; DestDir: "{app}"; Flags: ignoreversion recurse
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
 Name: "{group}\Desinstalar {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
+; La extensión de Chrome/Edge se carga desde esta carpeta (modo desarrollador).
+Name: "{group}\Extensión del navegador (carpeta)"; Filename: "{app}\_internal\browser\extension"
 
 [Registry]
 ; Mismo valor que core/autostart.py. uninsdeletevalue: se borra al desinstalar.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "MikaelAntivirus"; ValueData: """{app}\{#MyAppExe}"" --minimized"; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
+; Registra el puente de la extensión en Chrome y Edge (HKCU: no pide permisos).
+Filename: "{app}\mikael-cli.exe"; Parameters: "web install-host"; Flags: runhidden waituntilterminated; StatusMsg: "Preparando la protección web..."
 ; Copia la DLL a Archivos de programa y la registra en HKLM (ver protection/amsi_registration.py).
 Filename: "{app}\mikael-cli.exe"; Parameters: "amsi install"; Verb: "runas"; Flags: shellexec runhidden waituntilterminated; Tasks: amsi; StatusMsg: "Activando la protección de scripts (AMSI)..."
 Filename: "{app}\{#MyAppExe}"; Description: "Abrir {#MyAppName}"; Flags: nowait postinstall skipifsilent
@@ -79,6 +83,8 @@ Filename: "{app}\{#MyAppExe}"; Description: "Abrir {#MyAppName}"; Flags: nowait 
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM {#MyAppExe} /F"; Flags: runhidden; RunOnceId: "CerrarMikael"
 ; Quitar los archivos señuelo anti-ransomware de Documentos, Escritorio e Imágenes.
 Filename: "{app}\mikael-cli.exe"; Parameters: "ransomware remove-decoys"; Flags: runhidden waituntilterminated; RunOnceId: "QuitarSenuelos"
+; Quitar el puente de la extensión de Chrome y Edge.
+Filename: "{app}\mikael-cli.exe"; Parameters: "web uninstall-host"; Flags: runhidden waituntilterminated; RunOnceId: "QuitarPuenteWeb"
 
 [Code]
 const

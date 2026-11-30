@@ -47,6 +47,9 @@ for arch in ("x64", "x86"):
     else:
         print(f"AVISO: falta {amsi_dll}: el instalador no podrá activar AMSI ({arch}).")
 
+# Extensión de Chrome/Edge (Fase 15): el usuario la carga desde esta carpeta.
+datas.append((str(DESKTOP / "browser" / "extension"), "browser/extension"))
+
 hiddenimports = [
     # watchdog elige el observador de Windows en tiempo de ejecución.
     "watchdog.observers.read_directory_changes",
@@ -71,6 +74,8 @@ def analysis(script: Path) -> Analysis:  # noqa: F821
 
 gui = analysis(DESKTOP / "build" / "gui_entry.py")
 cli = analysis(DESKTOP / "main.py")
+# Puente de la extensión del navegador: lo arranca Chrome/Edge (native messaging).
+host = analysis(DESKTOP / "build" / "web_host_entry.py")
 
 common = {
     "exclude_binaries": True,
@@ -80,6 +85,8 @@ common = {
 }
 gui_exe = EXE(PYZ(gui.pure), gui.scripts, [], name="MikaelAntivirus", console=False, **common)  # noqa: F821
 cli_exe = EXE(PYZ(cli.pure), cli.scripts, [], name="mikael-cli", console=True, **common)  # noqa: F821
+# De consola: el navegador le habla por la entrada/salida estándar (no abre ventana).
+host_exe = EXE(PYZ(host.pure), host.scripts, [], name="mikael-web-host", console=True, **common)  # noqa: F821
 
 coll = COLLECT(  # noqa: F821
     gui_exe,
@@ -88,5 +95,8 @@ coll = COLLECT(  # noqa: F821
     cli_exe,
     cli.binaries,
     cli.datas,
+    host_exe,
+    host.binaries,
+    host.datas,
     name="MikaelAntivirus",
 )

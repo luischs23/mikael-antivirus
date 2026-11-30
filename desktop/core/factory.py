@@ -11,7 +11,7 @@ import dataclasses
 import os
 import sqlite3
 import urllib.parse
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING
 
 from config.settings import Settings
@@ -23,6 +23,7 @@ from engine.heuristics import HeuristicEngine
 from engine.scan_targets import ScanTarget, ScanType, full_scan_targets, quick_scan_targets
 from engine.scanner import ScanOptions
 from engine.signatures import SignatureLookup, SignatureStore
+from engine.url_reputation import UrlReputation
 from engine.yara_engine import YaraEngine, YaraUnavailableError
 from protection.decoys import DecoyManager
 from protection.handler import ResponsePolicy
@@ -150,8 +151,20 @@ def build_detection_engine(
         chunk_size=settings.chunk_size,
         content_limit=settings.content_limit,
         ml=ml,
+        urls=build_url_reputation(settings, signatures) if settings.web_check_downloads else None,
+        scan_email=settings.email_enabled,
     )
     return engine, warnings
+
+
+def build_url_reputation(settings: Settings, signatures: SignatureLookup) -> UrlReputation:
+    """Lista de dominios maliciosos del paquete de firmas + lista blanca de [web]."""
+    lookup: Callable[[int], bool] = (
+        signatures.has_domain_hash
+        if isinstance(signatures, SignatureStore)
+        else (lambda _value: False)  # sin base de datos (pruebas): ninguna lista
+    )
+    return UrlReputation(lookup, settings.web_allow_domains)
 
 
 def build_exclusions(

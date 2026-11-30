@@ -34,6 +34,7 @@ ACTION_LABELS = {
     "blocked": "Ejecución bloqueada",
     "process_suspended": "Proceso congelado",
     "process_resumed": "Proceso reanudado",
+    "allowed_by_user": "Abierto por el usuario",
     "failed": "Acción fallida",
 }
 SCAN_TYPE_LABELS = {"quick": "Rápido", "full": "Completo", "custom": "Personalizado"}

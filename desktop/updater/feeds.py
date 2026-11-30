@@ -16,6 +16,16 @@ Fuentes:
   uso sin ánimo de lucro y prohíben obras derivadas sin consentimiento expreso, así que
   está DESACTIVADO hasta que se confirme un permiso por escrito.
 * **Listas propias**: archivos ``sha256;nombre`` de los que tengas derechos.
+
+Dominios maliciosos (Fase 15, protección web y de correo):
+
+* **Phishing.Database** (https://github.com/Phishing-Database/Phishing.Database):
+  dominios de phishing activos, licencia MIT. Activada por defecto.
+* **The Block List Project** (https://github.com/blocklistproject/Lists): su repositorio
+  dice "Unlicense", pero sus listas combinan ~14 listas de otros autores (alguna GPL) y la
+  cabecera de los archivos dice "MIT": la licencia real NO está verificada. Desactivada
+  hasta confirmarla.
+* **URLhaus** (abuse.ch) NO se usa: sus condiciones prohíben obras derivadas sin permiso.
 """
 
 from __future__ import annotations
@@ -33,6 +43,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from engine.signatures import InvalidSignatureError, Signature
+from engine.url_reputation import normalize_domain
 from engine.yara_engine import YaraEngine, is_available
 
 logger = logging.getLogger(__name__)
@@ -41,6 +52,12 @@ YARAFORGE_URL = (
     "https://github.com/YARAHQ/yara-forge/releases/latest/download/yara-forge-rules-{tier}.zip"
 )
 MALWAREBAZAAR_URL = "https://mb-api.abuse.ch/v2/files/exports/{key}/recent.csv"
+PHISHING_DATABASE_URL = (
+    "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/master/"
+    "phishing-domains-ACTIVE.txt"
+)
+BLOCKLISTPROJECT_URL = "https://blocklistproject.github.io/Lists/alt-version/{name}-nl.txt"
+BLOCKLISTPROJECT_LISTS = ("phishing", "malware", "scam", "ransomware")
 MAX_DOWNLOAD = 64 * 1024 * 1024  # ningún archivo de una fuente debería superar esto
 USER_AGENT = "MikaelAntivirus-feeds"
 
@@ -64,9 +81,11 @@ class FeedResult:
     rules: dict[str, str] = field(default_factory=dict)
     attributions: list[Attribution] = field(default_factory=list)
     excluded: list[tuple[str, str]] = field(default_factory=list)  # (fuente, motivo)
+    domains: list[str] = field(default_factory=list)  # dominios maliciosos (normalizados)
 
     def merge(self, other: FeedResult) -> None:
         self.signatures += other.signatures
+        self.domains += other.domains
         self.rules.update(other.rules)
         self.attributions += other.attributions
         self.excluded += other.excluded
@@ -267,6 +286,65 @@ def fetch_malwarebazaar(
         )
     )
     return result
+
+
+# =============================================================================
+# Dominios maliciosos
+# =============================================================================
+
+
+def parse_domain_list(text: str) -> list[str]:
+    """Una lista de dominios: uno por línea, o en formato hosts (``0.0.0.0 dominio``).
+    Comentarios con ``#`` o ``!``. Se normalizan y se descartan los inválidos."""
+    domains: list[str] = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or line.startswith("!"):
+            continue
+        parts = line.split()
+        name = parts[1] if len(parts) > 1 and parts[0] in ("0.0.0.0", "127.0.0.1") else parts[0]
+        domain = normalize_domain(name)
+        if domain and domain not in ("localhost", "localhost.localdomain"):
+            domains.append(domain)
+    return domains
+
+
+def fetch_phishing_database(opener: Opener | None = None) -> FeedResult:
+    data = download(PHISHING_DATABASE_URL, opener)
+    result = FeedResult(domains=parse_domain_list(data.decode("utf-8", "replace")))
+    result.attributions.append(
+        Attribution(
+            name="Phishing.Database (dominios activos)",
+            url="https://github.com/Phishing-Database/Phishing.Database",
+            license="MIT",
+        )
+    )
+    return result
+
+
+def fetch_blocklistproject(permission_confirmed: bool, opener: Opener | None = None) -> FeedResult:
+    if not permission_confirmed:
+        raise FeedError(
+            "The Block List Project está desactivado: combina listas de terceros con licencias "
+            "distintas y su licencia real no está verificada. Si la confirmas, activa "
+            "blocklistproject_confirmed en settings.toml."
+        )
+    result = FeedResult()
+    for name in BLOCKLISTPROJECT_LISTS:
+        data = download(BLOCKLISTPROJECT_URL.format(name=name), opener)
+        result.domains += parse_domain_list(data.decode("utf-8", "replace"))
+    result.attributions.append(
+        Attribution(
+            name="The Block List Project",
+            url="https://github.com/blocklistproject/Lists",
+            license="Unlicense (confirmada por el administrador)",
+        )
+    )
+    return result
+
+
+def deduplicate_domains(domains: Iterable[str], limit: int) -> list[str]:
+    return list(dict.fromkeys(domains))[:limit]
 
 
 # =============================================================================

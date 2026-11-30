@@ -31,8 +31,10 @@ from updater.feeds import (
     count_rules,
     deduplicate,
     download,
+    fetch_blocklistproject,
     fetch_malwarebazaar,
     fetch_yaraforge,
+    parse_domain_list,
     parse_malwarebazaar_csv,
     parse_yaraforge,
     read_hash_list,
@@ -323,6 +325,9 @@ def test_own_paths_excludes_downloaded_packages() -> None:
 
 
 def _write_settings(tmp_path: Path, feeds: str) -> Path:
+    # Las pruebas nunca descargan nada: la lista de dominios se activa solo si se pide.
+    if "phishing_database_enabled" not in feeds:
+        feeds = "phishing_database_enabled = false\n" + feeds
     path = tmp_path / "settings.toml"
     path.write_text(f"[feeds]\n{feeds}\n", encoding="utf-8")
     return path
@@ -406,6 +411,29 @@ def test_cli_sync_feeds_fails_when_no_source_has_data(tmp_path: Path) -> None:
     result = _invoke(tmp_path, _write_settings(tmp_path, "yaraforge_enabled = false"), str(out))
     assert result.exit_code == main.EXIT_ERROR
     assert not out.exists()
+
+
+def test_cli_sync_feeds_includes_domains(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    domains_file = tmp_path / "phishing-domains-ACTIVE.txt"
+    domains_file.write_text("malo.test\nphish-login.example\nmalo.test\n", encoding="utf-8")
+
+    def local(opener: Any = None) -> FeedResult:
+        result = FeedResult(domains=parse_domain_list(domains_file.read_text(encoding="utf-8")))
+        result.attributions.append(Attribution("Phishing.Database (dominios activos)", "", "MIT"))
+        return result
+
+    monkeypatch.setattr(main, "fetch_phishing_database", local)
+    out = tmp_path / "dominios.db"
+    config = _write_settings(
+        tmp_path, "yaraforge_enabled = false\nphishing_database_enabled = true"
+    )
+    result = _invoke(tmp_path, config, str(out))
+    assert result.exit_code == 0, result.output
+    assert "2 dominios" in result.output  # sin duplicados
+    assert "Dominios maliciosos: 2" in result.output
+    assert "The Block List Project desactivado" in result.output
+    with pytest.raises(FeedError, match="licencia"):
+        fetch_blocklistproject(False)
 
 
 def test_cli_sync_feeds_reports_missing_hash_list(tmp_path: Path) -> None:

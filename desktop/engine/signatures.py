@@ -70,6 +70,7 @@ class SignatureStore:
         self._conn = conn
         # ¿Hay un paquete de firmas descargado adjunto a esta conexión? (ver database/db.py)
         self._has_package = has_attached_package(conn)
+        self._domains_table: bool | None = None  # se averigua en la primera consulta
 
     @property
     def has_package(self) -> bool:
@@ -143,6 +144,32 @@ class SignatureStore:
             f"SELECT data FROM {PACKAGE_SCHEMA}.ml_model WHERE id = 1"
         ).fetchone()
         return bytes(row[0]) if row else None
+
+    def _package_has_table(self, name: str) -> bool:
+        if not self._has_package:
+            return False
+        row = self._conn.execute(
+            f"SELECT 1 FROM {PACKAGE_SCHEMA}.sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+        return row is not None
+
+    def has_domain_hash(self, value: int) -> bool:
+        """¿Está el dominio (por su hash, ver ``engine.url_reputation``) en la lista del
+        paquete? Los paquetes anteriores a la Fase 15 no traen lista."""
+        if self._domains_table is None:
+            self._domains_table = self._package_has_table("url_blocklist")
+        if not self._domains_table:
+            return False
+        row = self._conn.execute(
+            f"SELECT 1 FROM {PACKAGE_SCHEMA}.url_blocklist WHERE hash = ?", (value,)
+        ).fetchone()
+        return row is not None
+
+    def count_domains(self) -> int:
+        if not self._package_has_table("url_blocklist"):
+            return 0
+        row = self._conn.execute(f"SELECT COUNT(*) FROM {PACKAGE_SCHEMA}.url_blocklist").fetchone()
+        return int(row[0])
 
     def package_version(self) -> int | None:
         row = self._conn.execute("SELECT version FROM signature_package WHERE id = 1").fetchone()

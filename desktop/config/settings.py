@@ -125,6 +125,13 @@ class Settings:
     ransomware_threshold: int
     ransomware_window: float
     decoy_manifest: Path
+    web_enabled: bool
+    web_check_downloads: bool
+    web_allow_domains: tuple[str, ...]
+    email_enabled: bool
+    feeds_phishing_database: bool
+    feeds_blocklistproject_confirmed: bool
+    feeds_max_domains: int
     log_level: str
 
 
@@ -241,6 +248,11 @@ def load_settings(path: Path | None = None, env_path: Path | None = DEFAULT_ENV_
         raise SettingsError("ml.max_file_size_mb debe ser mayor que 0")
     ml_model_file = str(ml_cfg.get("model_file", "")).strip()
     amsi_cfg = raw.get("amsi", {})
+    web_cfg = raw.get("web", {})
+    email_cfg = raw.get("email", {})
+    max_domains = int(feeds_cfg.get("max_domains", 2_000_000))
+    if max_domains <= 0:
+        raise SettingsError("feeds.max_domains debe ser mayor que 0")
     ransom_cfg = raw.get("ransomware", {})
     ransom_threshold = int(ransom_cfg.get("threshold", 100))
     ransom_window = float(ransom_cfg.get("window_seconds", 10.0))
@@ -303,5 +315,12 @@ def load_settings(path: Path | None = None, env_path: Path | None = DEFAULT_ENV_
         ransomware_threshold=ransom_threshold,
         ransomware_window=ransom_window,
         decoy_manifest=_data(str(ransom_cfg.get("decoy_manifest", "data/decoys.json"))),
+        web_enabled=bool(web_cfg.get("enabled", True)),
+        web_check_downloads=bool(web_cfg.get("check_downloads", True)),
+        web_allow_domains=_str_list(web_cfg, "allow_domains", "web"),
+        email_enabled=bool(email_cfg.get("enabled", True)),
+        feeds_phishing_database=bool(feeds_cfg.get("phishing_database_enabled", True)),
+        feeds_blocklistproject_confirmed=bool(feeds_cfg.get("blocklistproject_confirmed", False)),
+        feeds_max_domains=max_domains,
         log_level=str(logging_cfg.get("level", "WARNING")).upper(),
     )

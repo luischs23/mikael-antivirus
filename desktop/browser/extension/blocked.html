@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sitio bloqueado - Mikael Antivirus</title>
+  <link rel="stylesheet" href="blocked.css">
+</head>
+<body>
+  <main>
+    <img src="icons/128.png" alt="" width="72" height="72">
+    <h1>Mikael bloqueó este sitio</h1>
+    <p class="lead">
+      <strong id="domain">Este dominio</strong> está en la lista de sitios de
+      <strong>phishing o malware</strong>. Suelen imitar a bancos, tiendas o servicios
+      conocidos para robar contraseñas o datos de tarjetas, o para instalar programas maliciosos.
+    </p>
+    <p class="url" id="url"></p>
+    <div class="actions">
+      <button id="back" class="primary">Volver a un lugar seguro</button>
+      <button id="proceed" class="link">Continuar de todos modos (no recomendado)</button>
+    </div>
+    <p class="note">
+      Si crees que es un error, añade el dominio a <code>allow_domains</code> en la
+      configuración de Mikael ([web]).
+    </p>
+  </main>
+  <script src="blocked.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Mikael Antivirus - Protección web",
+  "short_name": "Mikael",
+  "version": "1.0.0",
+  "description": "Bloquea páginas de phishing y malware conocidas consultando a Mikael Antivirus en tu equipo.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4AXSm0VV2rigPbIW5in3XAkvjWMS5z9nlk6ToqJhbob7UEgIIiLWw8Dokf4nDUdNqV6hth6W43QkDTwFdsoCYTIhwmw7OPHWv7bsIwEdpCDfoyq64FRiX2ZfCR/ARZNaMjDeAETuROYVxqb5OMKYmINRvYpMDuX4teoiR0cTrRZBKv7xKN4Z6h4hHk6WjqAGHTOil8OeFNz9gE1jQqnOIq2jLMdA+KvHTjchjh+trLNbNcGBgK+tfYRCYt3qzFbeSun/Iv5svdeR7K3XX6mVesCVylEy9fAGOd8iyJ7ygZEllVdBOkjGcHXh3nevZud+dn+F8Ld/BGg8apFxjdQQDQIDAQAB",
+  "permissions": ["nativeMessaging", "webNavigation", "tabs", "storage"],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_title": "Mikael Antivirus: protección web",
+    "default_icon": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" }
+  },
+  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "minimum_chrome_version": "110"
+}

@@ -88,6 +88,14 @@ malwarebazaar_permission_confirmed = false
 hash_lists = []
 # Máximo de firmas por paquete (el paquete no puede superar 50 MB).
 max_signatures = 200000
+# Dominios maliciosos (protección web y de correo).
+# Phishing.Database: dominios de phishing activos, licencia MIT.
+phishing_database_enabled = true
+# The Block List Project: mezcla listas de terceros y su licencia real no está verificada.
+# Cámbialo a true SOLO si confirmas que puedes redistribuirla.
+blocklistproject_confirmed = false
+# Máximo de dominios por paquete (cada uno ocupa unos 10 bytes).
+max_domains = 2000000
 
 [ml]
 # Detección por aprendizaje automático (modelo entrenado con EMBER2024). El modelo llega
@@ -125,6 +133,20 @@ decoys = true
 threshold = 100
 # Segundos en los que se suman las señales.
 window_seconds = 10
+
+[web]
+# Protección web: la extensión del navegador (Chrome/Edge) consulta a Mikael antes de abrir
+# cada página y bloquea dominios de phishing/malware conocidos (llegan en el paquete de firmas).
+enabled = true
+# Avisar si un archivo descargado viene de un dominio malicioso conocido.
+check_downloads = true
+# Dominios que nunca se bloquean (también sus subdominios), p. ej. ['miempresa.com'].
+allow_domains = []
+
+[email]
+# Analizar los correos guardados (.eml) en escaneos y en tiempo real: adjuntos y enlaces.
+# Los buzones de Thunderbird se analizan con "python main.py email scan --thunderbird".
+enabled = true
 
 [updates]
 # Actualizaciones de firmas desde Firebase. El proyecto se configura en desktop/.env

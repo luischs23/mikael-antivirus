@@ -24,6 +24,7 @@ ORIGIN_LABELS = {
     ThreatOrigin.REALTIME_PROCESS: "Tiempo real · proceso",
     ThreatOrigin.AMSI: "Tiempo real · script (AMSI)",
     ThreatOrigin.RANSOMWARE: "Tiempo real · ransomware",
+    ThreatOrigin.WEB: "Navegador · sitio web",
 }
 
 

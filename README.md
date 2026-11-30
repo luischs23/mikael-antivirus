@@ -23,6 +23,10 @@ con panel de administración (Next.js + Firebase). Monorepo.
 > documentos que se cifran; el programa culpable se congela y el usuario decide si
 > terminarlo o reanudarlo (`ransomware status/kill/resume`).
 >
+> **Fase 15:** **protección web y de correo**: extensión para Chrome/Edge que bloquea sitios
+> de phishing y malware conocidos, aviso si un archivo se descargó de uno de ellos, y análisis
+> de correos (`.eml` y buzones de Thunderbird): adjuntos y enlaces engañosos.
+>
 > Compilar el instalador: [desktop/build/README.md](desktop/build/README.md).
 > Instrucciones de la web: [web/README.md](web/README.md).
 >
@@ -37,6 +41,7 @@ MikaelAntivirus/
 │   ├── engine/              Motor: hash, firmas, YARA, heurística, escáner, cuarentena, historial
 │   ├── protection/          Tiempo real: archivos (watchdog), procesos (psutil) y scripts (AMSI)
 │   ├── native/amsi/         (Fase 13) proveedor AMSI en C++ (MikaelAmsi.dll, 64 y 32 bits)
+│   ├── browser/extension/   (Fase 15) extensión de Chrome/Edge (protección web)
 │   ├── core/                Fábrica compartida por la CLI y la GUI
 │   ├── database/            SQLite local (schema.sql, db.py, preferencias, rules/)
 │   ├── config/              settings.toml + carga tipada
@@ -351,6 +356,73 @@ Las pruebas usan un **simulador inerte** (`tests/ransomware_simulator.py`): solo
 propios archivos en una carpeta temporal y los sobrescribe con bytes aleatorios. No es
 malware: no cifra (no hay clave), no toca nada que no haya creado y se niega a funcionar
 fuera de `%TEMP%`.
+
+### Protección web y de correo
+
+**De dónde salen los dominios maliciosos.** De listas públicas con licencia libre
+verificada, igual que las reglas de la Fase 11: **Phishing.Database** (MIT, dominios de
+phishing activos). *The Block List Project* está desactivada (mezcla listas de terceros y su
+licencia real no está clara) y *URLhaus* no se usa (sus condiciones prohíben redistribuir).
+El administrador las mete en el paquete de firmas con `signatures sync-feeds`. Cada dominio
+se guarda como un número de 8 bytes (su hash): ~400.000 dominios ocupan ~4 MB.
+
+Se bloquean el dominio de la lista y sus subdominios (`malo.com` → también
+`login.malo.com`). La lista blanca `[web] allow_domains` gana siempre.
+
+#### Navegador (Chrome y Edge)
+
+```
+Pestaña ──► extensión de Mikael ──► mikael-web-host.exe ──► lista de dominios del paquete
+                 │  (native messaging: el navegador arranca el puente; no hace falta la app)
+                 ▼
+   página "Mikael bloqueó este sitio" ── Volver / Continuar de todos modos (queda en el historial)
+```
+
+Instalación (una vez; el instalador ya registra el puente):
+
+```powershell
+python main.py web install-host      # registra el puente en Chrome y Edge (sin administrador)
+python main.py web status            # ¿registrado? ¿cuántos dominios hay?
+python main.py web check https://sitio.sospechoso.example/
+```
+
+Después, en `chrome://extensions` (o `edge://extensions`): activa el **modo desarrollador**
+→ **Cargar descomprimida** → carpeta `desktop/browser/extension` (en la app instalada, el
+acceso directo "Extensión del navegador" del menú Inicio). Publicarla en la tienda de Chrome
+requiere una cuenta de desarrollador de pago; por eso se carga a mano. Gracias a la clave
+pública de su `manifest.json`, su identificador es siempre `pfhpdobkncekbehbiaefpfmalmaniigc`,
+y el puente solo acepta a esa extensión.
+
+Si Mikael no responde en 2 s, la página se abre (nunca se rompe la navegación) y el icono de
+la extensión muestra **!**. Limitación de Manifest V3: la extensión no puede detener la
+petición antes de que salga; redirige la pestaña en cuanto empieza a navegar.
+
+#### Descargas
+
+Windows marca cada archivo descargado con su origen ("Mark of the Web": el flujo oculto
+`Zone.Identifier` con `HostUrl` y `ReferrerUrl`). Si viene de un dominio malicioso conocido,
+el análisis lo marca **SOSPECHOSO** (`Web.MaliciousSource`). `python main.py web origin
+ARCHIVO` muestra de dónde vino.
+
+#### Correo
+
+Los `.eml` se analizan en los escaneos y en tiempo real; los buzones de Thunderbird, a
+petición:
+
+```powershell
+python main.py email scan correo.eml carpeta\       # .eml y buzones mbox
+python main.py email scan --thunderbird            # todos los perfiles de Thunderbird
+```
+
+| Qué se revisa | Resultado |
+|---------------|-----------|
+| Adjuntos (ya decodificados), con el motor completo: firmas, YARA, heurística, ML | Lo que diga el motor (un adjunto malicioso → correo MALICIOSO) |
+| Enlace a un dominio de la lista | SOSPECHOSO (`Web.MaliciousLink`) |
+| El texto muestra un sitio y el enlace lleva a otro (`www.mibanco.com` → `mibanco.login.xyz`) | SOSPECHOSO (`Phish.Link.Deceptive`) |
+| Enlace a una IP, dominio `xn--` que imita a otro, o `https://banco.com@malo.com/` | SOSPECHOSO |
+
+No se toca la conexión con el servidor de correo (eso exigiría descifrar el TLS); Outlook
+y Gmail web quedan cubiertos por la protección del navegador al abrir los enlaces.
 
 ### Actualización de firmas (Firebase)
 

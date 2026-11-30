@@ -53,8 +53,11 @@ def services(gui_settings: Settings) -> Iterator[AppServices]:
     SignatureStore(svc.conn).add(
         Signature(sha256=sha256_bytes(FAKE_MALWARE_BYTES), name=FAKE_MALWARE_NAME)
     )
-    # En las pruebas no se vigilan procesos reales del equipo.
-    svc.save_preferences(Preferences(watch_processes=False, notifications=False))
+    # En las pruebas no se vigilan procesos reales del equipo, ni se abre la tubería AMSI
+    # real del usuario (la prueban tests/test_amsi.py con nombres propios).
+    svc.save_preferences(
+        Preferences(watch_processes=False, scan_scripts=False, notifications=False)
+    )
     yield svc
     svc.close()
 

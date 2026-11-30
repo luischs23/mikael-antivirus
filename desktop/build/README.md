@@ -7,8 +7,10 @@ cd desktop
 .\build\build.ps1 -SkipInstaller  # solo los ejecutables
 ```
 
-Requisitos: el entorno `desktop\.venv` con `requirements-dev.txt` (incluye PyInstaller) e
-[Inno Setup 6](https://jrsoftware.org/isdl.php). Puedes instalarlo solo para tu usuario.
+Requisitos: el entorno `desktop\.venv` con `requirements-dev.txt` (incluye PyInstaller),
+[Inno Setup 6](https://jrsoftware.org/isdl.php) (puedes instalarlo solo para tu usuario) y,
+desde la Fase 13, **Visual Studio 2022 o Build Tools con "Desarrollo para el escritorio con
+C++"** para compilar el proveedor AMSI (`native\amsi\build.ps1`, lo llama `build.ps1`).
 
 | Archivo | Para qué |
 |---------|----------|
@@ -38,6 +40,7 @@ Resultado:
 | Programa | `%LOCALAPPDATA%\Programs\Mikael Antivirus` (no requiere administrador) |
 | Datos: base, cuarentena, clave, registros | `%LOCALAPPDATA%\MikaelAntivirus` |
 | Inicio con Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` → `MikaelAntivirus` |
+| Proveedor AMSI (casilla opcional, pide administrador) | `C:\Program Files\Mikael Antivirus\AMSI\{x64,x86}\MikaelAmsi.dll` + `HKLM\SOFTWARE\Microsoft\AMSI\Providers` |
 
 Al desinstalar se pregunta si borrar los datos. Por defecto se conservan, porque la
 cuarentena podría contener archivos del usuario.

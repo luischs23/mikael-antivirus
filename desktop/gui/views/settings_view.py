@@ -77,11 +77,19 @@ class SettingsView(QWidget):
         form = QFormLayout(protection)
         self.realtime_check = QCheckBox("Activar la protección en tiempo real al iniciar")
         self.processes_check = QCheckBox("Vigilar procesos nuevos")
+        self.scripts_check = QCheckBox(
+            "Analizar scripts de PowerShell y macros antes de ejecutarse (AMSI)"
+        )
+        self.scripts_check.setToolTip(
+            "Requiere registrar el proveedor en Windows una vez, como administrador "
+            "(opción del instalador o 'mikael-cli amsi install')."
+        )
         self.auto_quarantine_check = QCheckBox(
             "Aislar automáticamente lo malicioso (y terminar su proceso)"
         )
         form.addRow(self.realtime_check)
         form.addRow(self.processes_check)
+        form.addRow(self.scripts_check)
         form.addRow(self.auto_quarantine_check)
         layout.addWidget(protection)
 
@@ -184,6 +192,7 @@ class SettingsView(QWidget):
             self.autostart_check.setChecked(False)
         self.realtime_check.setChecked(prefs.realtime_enabled)
         self.processes_check.setChecked(prefs.watch_processes)
+        self.scripts_check.setChecked(prefs.scan_scripts)
         self.auto_quarantine_check.setChecked(prefs.auto_quarantine)
         self.heuristics_check.setChecked(prefs.heuristics_enabled)
         self.threshold_spin.setValue(prefs.heuristics_threshold)
@@ -235,6 +244,7 @@ class SettingsView(QWidget):
             theme=str(self.theme_combo.currentData()),
             realtime_enabled=self.realtime_check.isChecked(),
             watch_processes=self.processes_check.isChecked(),
+            scan_scripts=self.scripts_check.isChecked(),
             auto_quarantine=self.auto_quarantine_check.isChecked(),
             notifications=self.notifications_check.isChecked(),
             minimize_to_tray=self.tray_check.isChecked(),

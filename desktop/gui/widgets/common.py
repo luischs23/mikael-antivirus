@@ -31,6 +31,7 @@ ACTION_LABELS = {
     "reported": "Notificado",
     "quarantined": "En cuarentena",
     "process_terminated": "Proceso terminado",
+    "blocked": "Ejecución bloqueada",
     "failed": "Acción fallida",
 }
 SCAN_TYPE_LABELS = {"quick": "Rápido", "full": "Completo", "custom": "Personalizado"}

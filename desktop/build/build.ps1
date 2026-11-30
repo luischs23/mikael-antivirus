@@ -3,12 +3,13 @@
   Compila Mikael Antivirus: pruebas, ejecutables (PyInstaller) e instalador (Inno Setup).
 
 .DESCRIPTION
-  1. Ejecuta las pruebas (se puede omitir con -SkipTests).
-  2. Genera icono, información de versión y .env (build/prepare.py).
-  3. Empaqueta con PyInstaller en build/dist/MikaelAntivirus.
-  4. Prueba los ejecutables empaquetados (CLI y autocomprobación de la GUI).
-  5. Crea el instalador con Inno Setup en build/dist/installer.
-  6. Muestra el SHA-256 y el tamaño, para publicarlo desde el panel (/admin -> Versiones).
+  1. Compila el proveedor AMSI en C++ (native/amsi/build.ps1, 64 y 32 bits).
+  2. Ejecuta las pruebas (se puede omitir con -SkipTests).
+  3. Genera icono, información de versión y .env (build/prepare.py).
+  4. Empaqueta con PyInstaller en build/dist/MikaelAntivirus.
+  5. Prueba los ejecutables empaquetados (CLI y autocomprobación de la GUI).
+  6. Crea el instalador con Inno Setup en build/dist/installer.
+  7. Muestra el SHA-256 y el tamaño, para publicarlo desde el panel (/admin -> Versiones).
 
 .EXAMPLE
   cd desktop
@@ -45,6 +46,10 @@ try {
     $Version = (& $Python -c "from version import __version__; print(__version__)").Trim()
     Write-Host "Mikael Antivirus $Version" -ForegroundColor Green
 
+    # Primero el C++: así las pruebas de la DLL (tests/test_amsi_native.py) usan la recién compilada.
+    Step "Compilando el proveedor AMSI (C++)"
+    & (Join-Path $Desktop "native\amsi\build.ps1") -Version $Version
+
     if (-not $SkipTests) {
         Step "Pruebas"
         Invoke-Tool "Las pruebas" { & $Python -m pytest -q -p no:cacheprovider }
@@ -66,6 +71,9 @@ try {
     $env:QT_QPA_PLATFORM = "offscreen"
     try {
         Invoke-Tool "mikael-cli.exe" { & "$App\mikael-cli.exe" signatures count }
+        foreach ($arch in "x64", "x86") {
+            if (-not (Test-Path "$App\_internal\amsi\$arch\MikaelAmsi.dll")) { throw "Falta la DLL AMSI ($arch) en el paquete" }
+        }
         $gui = Start-Process -FilePath "$App\MikaelAntivirus.exe" -ArgumentList "--self-test" -Wait -PassThru
         if ($gui.ExitCode -ne 0) { throw "La autocomprobación de la GUI falló (código $($gui.ExitCode))" }
         Write-Host "CLI y GUI empaquetadas: OK"

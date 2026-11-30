@@ -8,6 +8,7 @@ Uso (desde la carpeta desktop/):
     python main.py signatures count | add | import
     python main.py gui                        # interfaz gráfica
     python main.py update [--check|--rollback]  # firmas desde Firebase
+    python main.py amsi status | install | uninstall | test   # protección de scripts
 
 Códigos de salida de los escaneos: 0 = limpio, 1 = amenazas, 2 = error de uso,
 130 = cancelado con Ctrl+C.
@@ -19,6 +20,7 @@ import dataclasses
 import json
 import logging
 import sqlite3
+import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +28,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import (
     BarColumn,
     Progress,
@@ -41,7 +44,7 @@ from core import factory
 from database.db import DatabaseError, connect
 from engine.detection import DetectionEngine, Verdict
 from engine.hash_analyzer import FileAccessError, sha256_file
-from engine.history import History, ThreatOrigin
+from engine.history import History
 from engine.quarantine import (
     QuarantineEntry,
     QuarantineError,
@@ -57,6 +60,10 @@ from engine.scan_targets import (
 )
 from engine.scanner import Scanner, ScanPhase, ScanProgress, ScanReport
 from engine.signatures import InvalidSignatureError, Signature, SignatureStore
+from protection import amsi_registration
+from protection.amsi_protocol import AmsiAction, AmsiRequest, ProtocolError
+from protection.amsi_server import AmsiServerError
+from protection.amsi_server import query as amsi_query
 from protection.handler import (
     ThreatAction,
     ThreatEvent,
@@ -112,6 +119,11 @@ ml_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(ml_app, name="ml")
+amsi_app = typer.Typer(
+    help="Protección de scripts (AMSI): PowerShell, macros de Office, VBScript/JScript.",
+    no_args_is_help=True,
+)
+app.add_typer(amsi_app, name="amsi")
 
 MlModelOption = Annotated[
     Path | None,
@@ -671,27 +683,29 @@ _ACTION_LABELS = {
     ThreatAction.REPORTED: "notificado",
     ThreatAction.QUARANTINED: "[green]aislado en cuarentena[/green]",
     ThreatAction.PROCESS_TERMINATED: "[green]proceso terminado[/green]",
+    ThreatAction.BLOCKED: "[green]ejecución bloqueada[/green]",
     ThreatAction.FAILED: "[red]acción fallida[/red]",
-}
-
-
-_ORIGIN = {
-    ThreatSource.FILE: ThreatOrigin.REALTIME_FILE,
-    ThreatSource.PROCESS: ThreatOrigin.REALTIME_PROCESS,
 }
 
 
 def _print_event(event: ThreatEvent) -> None:
     color = "red" if event.verdict is Verdict.MALICIOUS else "yellow"
     when = event.timestamp.astimezone().strftime("%H:%M:%S")
-    origin = "Archivo" if event.source is ThreatSource.FILE else f"Proceso {event.process_name}"
+    if event.source is ThreatSource.FILE:
+        origin = "Archivo"
+    elif event.source is ThreatSource.AMSI:
+        origin = f"Script en {event.process_name or 'un programa'}"
+    else:
+        origin = f"Proceso {event.process_name}"
     if event.pid is not None:
         origin += f" (PID {event.pid})"
     actions = ", ".join(_ACTION_LABELS[a] for a in event.actions)
+    # escape(): una ruta como "[python.exe] script en memoria" no debe leerse como formato.
+    names = ", ".join(event.result.threat_names)
     console.print(
         f"[dim]{when}[/dim] [{color}]{_VERDICT_LABELS[event.verdict]}[/{color}] "
-        f"{origin}: [bold]{event.path}[/bold]\n"
-        f"         {', '.join(event.result.threat_names)} → {actions}"
+        f"{escape(origin)}: [bold]{escape(event.path)}[/bold]\n"
+        f"         {escape(names)} → {actions}"
     )
     if event.quarantine_id:
         console.print(f"         Id de cuarentena: [bold]{event.quarantine_id[:8]}[/bold]")
@@ -706,24 +720,33 @@ def realtime(
     no_processes: Annotated[
         bool, typer.Option("--no-processes", help="No vigilar procesos.")
     ] = False,
+    no_scripts: Annotated[
+        bool, typer.Option("--no-scripts", help="No analizar scripts (AMSI).")
+    ] = False,
     report_only: Annotated[
         bool,
-        typer.Option("--report-only", help="Solo avisar: no aislar ni terminar procesos."),
+        typer.Option(
+            "--report-only", help="Solo avisar: no aislar, ni terminar procesos, ni bloquear."
+        ),
     ] = False,
     duration: Annotated[
         float | None, typer.Option("--duration", hidden=True, help="Segundos (pruebas).")
     ] = None,
 ) -> None:
-    """Protección en tiempo real: vigila carpetas y procesos hasta pulsar Ctrl+C."""
+    """Protección en tiempo real: vigila carpetas, procesos y scripts hasta pulsar Ctrl+C."""
     app_ctx = _ctx(ctx)
     settings = app_ctx.settings
     watch_processes = settings.realtime_watch_processes and not no_processes
-    if no_files and not watch_processes:
+    watch_scripts = settings.amsi_enabled and not no_scripts
+    if no_files and not watch_processes and not watch_scripts:
         err_console.print("[red]Error:[/red] no hay nada que vigilar.")
         raise typer.Exit(EXIT_ERROR)
 
     config = factory.build_realtime_config(
-        settings, watch_files=not no_files, watch_processes=not no_processes
+        settings,
+        watch_files=not no_files,
+        watch_processes=not no_processes,
+        watch_scripts=not no_scripts,
     )
     policy = factory.build_response_policy(settings, report_only)
 
@@ -745,7 +768,7 @@ def realtime(
             with history_lock:
                 History(history_conn).record_threat(
                     event.result,
-                    _ORIGIN[event.source],
+                    event.origin,
                     action=",".join(a.value for a in event.actions),
                     detected_at=event.timestamp,
                 )
@@ -764,6 +787,7 @@ def realtime(
                 f"  Procesos: {state}   Respuesta: "
                 + ("solo avisar" if report_only else "aislar lo malicioso")
             )
+            _print_scripts_state(protection, watch_scripts)
             console.print("[dim]Pulsa Ctrl+C para detener.[/dim]")
             stop = threading.Event()
             if duration is not None:
@@ -783,6 +807,139 @@ def realtime(
         f"\n[bold]Protección detenida.[/bold] Archivos analizados: {handler.files_scanned}  "
         f"(caché: {handler.cache_hits})  amenazas: {len(events)}"
     )
+    if watch_scripts:
+        console.print(f"  Scripts analizados (AMSI): {handler.scripts_scanned}")
+
+
+def _print_scripts_state(protection: RealtimeProtection, requested: bool) -> None:
+    if not requested:
+        console.print("  Scripts (AMSI): no")
+        return
+    if not protection.scripts_protected:
+        console.print(f"  Scripts (AMSI): [yellow]no disponible[/yellow] ({protection.amsi_error})")
+        return
+    registered = any(
+        amsi_registration.provider_status(view).ok for view in amsi_registration.SYSTEM_VIEWS
+    )
+    if registered:
+        console.print("  Scripts (AMSI): sí")
+    else:
+        console.print(
+            "  Scripts (AMSI): [yellow]escuchando, pero el proveedor no está registrado en "
+            "Windows[/yellow] (ejecuta 'amsi install' como administrador)"
+        )
+
+
+# --------------------------------------------------------------------------- AMSI
+
+# El archivo de prueba EICAR, partido en dos para que este .py no sea detectado.
+_EICAR_PART_1 = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$"
+_EICAR_PART_2 = "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+
+_ARCH_LABELS = {"x64": "64 bits", "x86": "32 bits"}
+
+
+def _amsi_error(exc: Exception) -> typer.Exit:
+    err_console.print(f"[red]Error:[/red] {exc}")
+    return typer.Exit(EXIT_ERROR)
+
+
+@amsi_app.command("status")
+def amsi_status() -> None:
+    """Muestra si el proveedor está registrado en Windows y si la app está escuchando."""
+    table = Table(title="Proveedor AMSI de Mikael")
+    table.add_column("Arquitectura")
+    table.add_column("Registrado")
+    table.add_column("DLL")
+    for view in amsi_registration.SYSTEM_VIEWS:
+        status = amsi_registration.provider_status(view)
+        if status.ok:
+            state = "[green]sí[/green]"
+        elif status.registered:
+            state = "[red]sí, pero falta la DLL[/red]"
+        else:
+            state = "[yellow]no[/yellow]"
+        table.add_row(_ARCH_LABELS[view.arch], state, str(status.dll_path or "-"))
+    console.print(table)
+    if amsi_registration.signature_check_enabled():
+        console.print(
+            "[yellow]Windows exige proveedores AMSI firmados (FeatureBits = 0x2) y esta DLL "
+            "no lo está: Windows no la cargará.[/yellow]"
+        )
+    try:
+        amsi_query(AmsiRequest(b"", app_name="mikael-cli (estado)"), timeout=2.0)
+    except (AmsiServerError, ProtocolError) as exc:
+        console.print(f"[yellow]○[/yellow] {exc}")
+    else:
+        console.print("[green]●[/green] La app está escuchando: los scripts se analizan.")
+
+
+@amsi_app.command("install")
+def amsi_install() -> None:
+    """Registra el proveedor en Windows (hay que ejecutarlo como administrador)."""
+    try:
+        report = amsi_registration.install()
+    except amsi_registration.AmsiRegistrationError as exc:
+        raise _amsi_error(exc) from exc
+    for arch, path in report.installed:
+        console.print(f"[green]✔[/green] {_ARCH_LABELS[arch]}: {path}")
+    for arch in report.missing:
+        console.print(
+            f"[yellow]![/yellow] {_ARCH_LABELS[arch]}: no se encontró la DLL; los programas de "
+            f"{_ARCH_LABELS[arch]} no se analizarán."
+        )
+    for notice in report.notices:
+        console.print(f"[yellow]{notice}[/yellow]")
+    console.print(
+        "Listo. Los programas que se abran a partir de ahora (PowerShell, Word...) consultarán "
+        "a Mikael antes de ejecutar scripts. Los que ya estaban abiertos, al reiniciarlos."
+    )
+    if amsi_registration.signature_check_enabled():
+        console.print(
+            "[yellow]Atención: este equipo exige proveedores AMSI firmados (FeatureBits = 0x2); "
+            "la DLL no se cargará hasta que se firme.[/yellow]"
+        )
+
+
+@amsi_app.command("uninstall")
+def amsi_uninstall() -> None:
+    """Quita el proveedor de Windows (hay que ejecutarlo como administrador)."""
+    try:
+        found, notices = amsi_registration.uninstall()
+    except amsi_registration.AmsiRegistrationError as exc:
+        raise _amsi_error(exc) from exc
+    for notice in notices:
+        console.print(f"[yellow]{notice}[/yellow]")
+    console.print("Proveedor AMSI eliminado." if found else "El proveedor no estaba instalado.")
+
+
+@amsi_app.command("test")
+def amsi_test(
+    text: Annotated[
+        str | None,
+        typer.Option("--text", help="Texto a enviar en lugar del archivo de prueba EICAR."),
+    ] = None,
+) -> None:
+    """Envía EICAR (o un texto) a la protección de scripts, como lo haría PowerShell.
+
+    Prueba la app (no la DLL): la detección queda en el historial como cualquier otra.
+    """
+    content = text if text is not None else _EICAR_PART_1 + _EICAR_PART_2
+    request = AmsiRequest(
+        content=content.encode("utf-16-le"),  # PowerShell envía UTF-16
+        app_name="mikael-cli (prueba AMSI)",
+    )
+    try:
+        action = amsi_query(request)
+    except (AmsiServerError, ProtocolError) as exc:
+        raise _amsi_error(exc) from exc
+    if action is AmsiAction.BLOCK:
+        console.print("[red]BLOQUEADO[/red]: la protección de scripts funciona.")
+        raise typer.Exit(EXIT_THREATS)
+    if action is AmsiAction.REPORTED:
+        console.print("[yellow]SOSPECHOSO[/yellow]: se permitiría, pero quedó registrado.")
+        raise typer.Exit(EXIT_THREATS)
+    console.print("[green]Permitido[/green]: no se encontraron amenazas.")
 
 
 # --------------------------------------------------------------------------- interfaz
@@ -1334,5 +1491,16 @@ def signatures_import(
         console.print(f"[yellow]Líneas inválidas:[/yellow] {result.invalid_lines}")
 
 
+def _tolerant_output() -> None:
+    """Si la salida va a un archivo o a una tubería, Windows usa la página de códigos del
+    sistema (cp1252), que no tiene símbolos como "●" o "✔": en lugar de fallar, se
+    escribe un sustituto."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="replace")
+
+
 if __name__ == "__main__":
+    _tolerant_output()
     app()

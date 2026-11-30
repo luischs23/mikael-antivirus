@@ -54,6 +54,7 @@ def apply_preferences(settings: Settings, prefs: Preferences) -> Settings:
         heuristics_enabled=prefs.heuristics_enabled,
         heuristics_threshold=prefs.heuristics_threshold,
         realtime_watch_processes=prefs.watch_processes,
+        amsi_enabled=prefs.scan_scripts,
         realtime_quarantine_malicious=prefs.auto_quarantine,
         realtime_terminate_malicious=prefs.auto_quarantine,
         exclude_paths=(*settings.exclude_paths, *extra_paths),
@@ -222,16 +223,21 @@ def build_response_policy(settings: Settings, report_only: bool = False) -> Resp
     return ResponsePolicy(
         quarantine_malicious=settings.realtime_quarantine_malicious and not report_only,
         terminate_malicious_processes=settings.realtime_terminate_malicious and not report_only,
+        block_malicious_scripts=settings.amsi_block_malicious and not report_only,
     )
 
 
 def build_realtime_config(
-    settings: Settings, watch_files: bool = True, watch_processes: bool = True
+    settings: Settings,
+    watch_files: bool = True,
+    watch_processes: bool = True,
+    watch_scripts: bool = True,
 ) -> RealtimeConfig:
     return RealtimeConfig(
         watch_paths=tuple(expand_watch_paths(settings.realtime_watch)),
         watch_files=watch_files,
         watch_processes=settings.realtime_watch_processes and watch_processes,
+        watch_scripts=settings.amsi_enabled and watch_scripts,
         settle_seconds=settings.realtime_settle_seconds,
         process_interval=settings.realtime_process_interval,
         scan_running_on_start=settings.realtime_scan_running_on_start,

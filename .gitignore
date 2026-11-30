@@ -28,6 +28,7 @@ desktop/data/
 desktop/build/dist/
 desktop/build/work/
 desktop/build/generated/
+desktop/native/amsi/out/
 *.spec.bak
 
 # --- Web (Next.js) ---

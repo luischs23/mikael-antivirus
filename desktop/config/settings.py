@@ -111,6 +111,8 @@ class Settings:
     ml_enabled: bool
     ml_max_file_size: int
     ml_model_file: Path | None
+    amsi_enabled: bool
+    amsi_block_malicious: bool
     log_level: str
 
 
@@ -226,6 +228,7 @@ def load_settings(path: Path | None = None, env_path: Path | None = DEFAULT_ENV_
     if ml_max_mb <= 0:
         raise SettingsError("ml.max_file_size_mb debe ser mayor que 0")
     ml_model_file = str(ml_cfg.get("model_file", "")).strip()
+    amsi_cfg = raw.get("amsi", {})
 
     max_file_size = max_mb * _MIB if max_mb > 0 else None
     return Settings(
@@ -274,5 +277,7 @@ def load_settings(path: Path | None = None, env_path: Path | None = DEFAULT_ENV_
         ml_enabled=bool(ml_cfg.get("enabled", True)),
         ml_max_file_size=ml_max_mb * _MIB,
         ml_model_file=_data(ml_model_file) if ml_model_file else None,
+        amsi_enabled=bool(amsi_cfg.get("enabled", True)),
+        amsi_block_malicious=bool(amsi_cfg.get("block_malicious", True)),
         log_level=str(logging_cfg.get("level", "WARNING")).upper(),
     )

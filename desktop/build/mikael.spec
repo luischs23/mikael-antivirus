@@ -38,6 +38,14 @@ datas += [
 from PyInstaller.utils.hooks import collect_data_files  # noqa: E402
 
 datas += collect_data_files("mscerts") + collect_data_files("signify")
+# Proveedor AMSI (C++), compilado antes por native/amsi/build.ps1. Va como "datos" y no
+# como binario: la app no lo carga, solo lo copia a Archivos de programa ("amsi install").
+for arch in ("x64", "x86"):
+    amsi_dll = DESKTOP / "native" / "amsi" / "out" / arch / "MikaelAmsi.dll"
+    if amsi_dll.is_file():
+        datas.append((str(amsi_dll), f"amsi/{arch}"))
+    else:
+        print(f"AVISO: falta {amsi_dll}: el instalador no podrá activar AMSI ({arch}).")
 
 hiddenimports = [
     # watchdog elige el observador de Windows en tiempo de ejecución.

@@ -1,0 +1,6 @@
+; Funciones que exporta MikaelAmsi.dll. PRIVATE: no van a la biblioteca de importación,
+; solo las busca Windows (COM/AMSI) con GetProcAddress.
+LIBRARY MikaelAmsi
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow   PRIVATE

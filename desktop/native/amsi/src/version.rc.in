@@ -1,0 +1,31 @@
+// Información de versión de MikaelAmsi.dll (Propiedades > Detalles en el Explorador).
+// CMake sustituye @MIKAEL_VERSION@ con la versión de desktop/version.py.
+#include <winver.h>
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @MIKAEL_VERSION_COMMAS@,0
+ PRODUCTVERSION @MIKAEL_VERSION_COMMAS@,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_DLL
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "0c0a04b0"
+        BEGIN
+            VALUE "CompanyName", "Mikael Antivirus"
+            VALUE "FileDescription", "Proveedor AMSI de Mikael Antivirus"
+            VALUE "FileVersion", "@MIKAEL_VERSION@"
+            VALUE "InternalName", "MikaelAmsi"
+            VALUE "OriginalFilename", "MikaelAmsi.dll"
+            VALUE "ProductName", "Mikael Antivirus"
+            VALUE "ProductVersion", "@MIKAEL_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0c0a, 1200
+    END
+END

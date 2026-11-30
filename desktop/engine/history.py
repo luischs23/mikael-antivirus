@@ -21,6 +21,7 @@ class ThreatOrigin(StrEnum):
     SCAN = "scan"
     REALTIME_FILE = "realtime-file"
     REALTIME_PROCESS = "realtime-process"
+    AMSI = "amsi"  # script analizado antes de ejecutarse (PowerShell, macros...)
 
 
 @dataclass(frozen=True, slots=True)

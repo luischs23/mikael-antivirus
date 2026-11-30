@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
 
 from database.preferences import Preferences
 from engine.detection import Verdict
-from engine.history import ThreatOrigin
 from engine.scan_targets import ScanType
 from gui.icons import ShieldState, shield_icon, shield_pixmap
 from gui.services import APP_NAME, APP_VERSION, AppServices
@@ -214,27 +213,25 @@ class MainWindow(QMainWindow):
 
     @Slot(object)
     def _on_realtime_threat(self, event: ThreatEvent) -> None:
-        origin = (
-            ThreatOrigin.REALTIME_FILE
-            if event.source is ThreatSource.FILE
-            else ThreatOrigin.REALTIME_PROCESS
-        )
         self.services.history.record_threat(
             event.result,
-            origin,
+            event.origin,
             action=",".join(a.value for a in event.actions),
             detected_at=event.timestamp,
         )
         self._refresh_visible()
         malicious = event.verdict is Verdict.MALICIOUS
+        kind = "Script" if event.source is ThreatSource.AMSI else "Archivo"
         if ThreatAction.QUARANTINED in event.actions:
             what = "Se aisló en cuarentena."
+        elif ThreatAction.BLOCKED in event.actions:
+            what = "Se bloqueó su ejecución."
         elif ThreatAction.FAILED in event.actions:
             what = "No se pudo aislar: revisa la pantalla de Cuarentena."
         else:
             what = "Revísalo: podría ser un falso positivo."
         self.notify(
-            "Amenaza detectada" if malicious else "Archivo sospechoso",
+            "Amenaza detectada" if malicious else f"{kind} sospechoso",
             f"{', '.join(event.result.threat_names)}\n{event.path}\n{what}",
             critical=malicious,
         )

@@ -10,6 +10,9 @@
 ;    que gestiona la app desde Configuración.
 ;  - Al desinstalar se PREGUNTA si borrar los datos (historial, cuarentena, ajustes).
 ;    Por defecto se conservan: la cuarentena podría contener archivos del usuario.
+;  - Protección de scripts (AMSI), opcional: Windows solo acepta proveedores AMSI
+;    registrados para todo el equipo, así que esa tarea pide permiso de administrador
+;    UNA vez (mikael-cli amsi install). El resto sigue instalándose sin permisos.
 
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
@@ -51,6 +54,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Tasks]
 Name: "startup"; Description: "Iniciar {#MyAppName} con Windows (recomendado)"; GroupDescription: "Protección:"
+Name: "amsi"; Description: "Analizar scripts de PowerShell y macros antes de ejecutarse (AMSI; pedirá permiso de administrador)"; GroupDescription: "Protección:"
 Name: "desktopicon"; Description: "Crear un acceso directo en el escritorio"; GroupDescription: "Accesos directos:"; Flags: unchecked
 
 [Files]
@@ -66,6 +70,8 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: deskto
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "MikaelAntivirus"; ValueData: """{app}\{#MyAppExe}"" --minimized"; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
+; Copia la DLL a Archivos de programa y la registra en HKLM (ver protection/amsi_registration.py).
+Filename: "{app}\mikael-cli.exe"; Parameters: "amsi install"; Verb: "runas"; Flags: shellexec runhidden waituntilterminated; Tasks: amsi; StatusMsg: "Activando la protección de scripts (AMSI)..."
 Filename: "{app}\{#MyAppExe}"; Description: "Abrir {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
@@ -73,10 +79,25 @@ Filename: "{app}\{#MyAppExe}"; Description: "Abrir {#MyAppName}"; Flags: nowait 
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM {#MyAppExe} /F"; Flags: runhidden; RunOnceId: "CerrarMikael"
 
 [Code]
+const
+  // El mismo CLSID que protection/amsi_registration.py (AMSI_CLSID).
+  AmsiProviderKey = 'SOFTWARE\Microsoft\AMSI\Providers\{5D3A9C47-8E21-4F6B-9B0D-2C7E41A86F13}';
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: String;
+  ResultCode: Integer;
 begin
+  // Antes de borrar los archivos: quitar el proveedor AMSI si está registrado (pide
+  // permiso de administrador; si el usuario lo rechaza, se puede quitar después con
+  // "mikael-cli amsi uninstall" o reinstalando y desinstalando de nuevo).
+  if CurUninstallStep = usUninstall then
+  begin
+    if RegKeyExists(HKLM64, AmsiProviderKey) or RegKeyExists(HKLM32, AmsiProviderKey) then
+      ShellExec('runas', ExpandConstant('{app}\mikael-cli.exe'), 'amsi uninstall', '',
+                SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+
   if CurUninstallStep = usPostUninstall then
   begin
     DataDir := ExpandConstant('{#MyDataDir}');

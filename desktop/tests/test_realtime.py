@@ -81,7 +81,10 @@ def rt_cli(tmp_path: Path) -> tuple[list[str], Path]:
         "[realtime]\n"
         f'watch = ["{watched.as_posix()}"]\n'
         "settle_seconds = 0.2\n"
-        "watch_processes = false\n",
+        "watch_processes = false\n"
+        # Sin AMSI: no abrir la tubería real del usuario (la prueban tests/test_amsi.py).
+        "[amsi]\n"
+        "enabled = false\n",
         encoding="utf-8",
     )
     return ["--config", str(config), "--db", str(tmp_path / "data" / "rt.db")], watched
@@ -125,5 +128,5 @@ def test_cli_realtime_report_only(rt_cli: tuple[list[str], Path]) -> None:
 
 def test_cli_realtime_nothing_to_watch(rt_cli: tuple[list[str], Path]) -> None:
     args, _ = rt_cli
-    result = runner.invoke(app, [*args, "realtime", "--no-files", "--no-processes"])
+    result = runner.invoke(app, [*args, "realtime", "--no-files", "--no-processes", "--no-scripts"])
     assert result.exit_code == EXIT_ERROR

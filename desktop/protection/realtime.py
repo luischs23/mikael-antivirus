@@ -1,8 +1,11 @@
 """Orquestador de la protección en tiempo real.
 
-Une el monitor de archivos y el de procesos con un único :class:`ThreatHandler`.
-La GUI (Fase 6) solo necesitará: crear ``RealtimeProtection``, pasarle un callback
-para los eventos y llamar a ``start()`` / ``stop()``.
+Une el monitor de archivos, el de procesos y el servidor AMSI (scripts) con un único
+:class:`ThreatHandler`. La GUI solo necesita: crear ``RealtimeProtection``, pasarle un
+callback para los eventos y llamar a ``start()`` / ``stop()``.
+
+Si el servidor AMSI no puede arrancar (p. ej. otra ventana de Mikael ya lo tiene), se
+registra el motivo en ``amsi_error`` y el resto de la protección sigue funcionando.
 """
 
 from __future__ import annotations
@@ -13,10 +16,14 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import TracebackType
 
+import psutil
+
 from engine.exclusions import ExclusionRules
 from engine.scan_targets import expand_env
+from protection.amsi_protocol import AmsiAction, AmsiRequest
+from protection.amsi_server import AmsiServer, AmsiServerError
 from protection.file_monitor import DEFAULT_SETTLE_SECONDS, FileMonitor
-from protection.handler import ThreatHandler
+from protection.handler import ScriptSample, ThreatHandler
 from protection.process_monitor import DEFAULT_INTERVAL, ProcessMonitor
 
 logger = logging.getLogger(__name__)
@@ -32,6 +39,19 @@ class RealtimeConfig:
     scan_running_on_start: bool = True
     max_file_size: int | None = None
     exclusions: ExclusionRules = field(default_factory=ExclusionRules)
+    # Scripts por AMSI (PowerShell, macros...). La DLL debe estar registrada en Windows
+    # ("amsi install"); sin ella, el servidor escucha pero nadie le pregunta.
+    watch_scripts: bool = False
+    amsi_pipe_name: str | None = None  # None = la del usuario actual (pruebas: otra)
+
+
+def process_name(pid: int | None) -> str | None:
+    if pid is None:
+        return None
+    try:
+        return str(psutil.Process(pid).name())
+    except (psutil.Error, OSError):
+        return None
 
 
 def expand_watch_paths(templates: Iterable[str], env: Mapping[str, str] | None = None) -> list[str]:
@@ -66,21 +86,54 @@ class RealtimeProtection:
                 scan_existing=config.scan_running_on_start,
                 exclusions=config.exclusions,
             )
+        self.amsi_server: AmsiServer | None = None
+        self.amsi_error: str | None = None
+        if config.watch_scripts:
+            self.amsi_server = AmsiServer(self._on_script, pipe_name=config.amsi_pipe_name)
 
     @property
     def is_running(self) -> bool:
         return any(
-            m is not None and m.is_running for m in (self.file_monitor, self.process_monitor)
+            m is not None and m.is_running
+            for m in (self.file_monitor, self.process_monitor, self.amsi_server)
         )
+
+    @property
+    def scripts_protected(self) -> bool:
+        return self.amsi_server is not None and self.amsi_server.is_running
 
     def start(self) -> None:
         if self.file_monitor is not None:
             self.file_monitor.start()
         if self.process_monitor is not None:
             self.process_monitor.start()
+        if self.amsi_server is not None:
+            try:
+                self.amsi_server.start()
+            except AmsiServerError as exc:
+                self.amsi_error = str(exc)
+                logger.warning("Protección de scripts (AMSI) desactivada: %s", exc)
         logger.info("Protección en tiempo real activada")
 
+    def _on_script(self, request: AmsiRequest, pid: int | None) -> AmsiAction:
+        if not request.content:  # "amsi status" comprueba así que el servidor responde
+            return AmsiAction.ALLOW
+        verdict = self.handler.handle_script(
+            ScriptSample(
+                content=request.content,
+                app_name=request.app_name,
+                content_name=request.content_name,
+                pid=pid,
+                process_name=process_name(pid),
+            )
+        )
+        if verdict.blocked:
+            return AmsiAction.BLOCK
+        return AmsiAction.REPORTED if verdict.result.is_threat else AmsiAction.ALLOW
+
     def stop(self) -> None:
+        if self.amsi_server is not None:
+            self.amsi_server.stop()
         if self.process_monitor is not None:
             self.process_monitor.stop()
         if self.file_monitor is not None:

@@ -100,6 +100,15 @@ max_file_size_mb = 32
 # datos, p. ej. 'data/ml/modelo.mlm'). Vacío = usar el del paquete de firmas.
 model_file = ''
 
+[amsi]
+# Protección de scripts: PowerShell, VBScript/JScript, macros de Office y .NET le enseñan
+# a Mikael el código que van a ejecutar (ya desofuscado) ANTES de ejecutarlo.
+# Requiere registrar el proveedor en Windows una vez, como administrador:
+#   python main.py amsi install      (el instalador lo ofrece como opción)
+enabled = true
+# Bloquear lo MALICIOSO (firmas y reglas YARA). Lo SOSPECHOSO nunca se bloquea: solo se avisa.
+block_malicious = true
+
 [updates]
 # Actualizaciones de firmas desde Firebase. El proyecto se configura en desktop/.env
 # (FIREBASE_PROJECT_ID). Sin internet, la app sigue funcionando con las firmas locales.

@@ -15,6 +15,10 @@ con panel de administración (Next.js + Firebase). Monorepo.
 > **Fase 12:** detección por **aprendizaje automático**: un modelo entrenado con EMBER2024
 > reconoce ejecutables maliciosos por su estructura (`ml download/prepare/train`).
 >
+> **Fase 13:** **protección de scripts con AMSI**: un proveedor en C++ deja que Mikael
+> analice el código de PowerShell, VBScript/JScript y macros de Office *antes* de que se
+> ejecute, y bloquea lo malicioso (`amsi install/status/test`).
+>
 > Compilar el instalador: [desktop/build/README.md](desktop/build/README.md).
 > Instrucciones de la web: [web/README.md](web/README.md).
 >
@@ -27,7 +31,8 @@ con panel de administración (Next.js + Firebase). Monorepo.
 MikaelAntivirus/
 ├── desktop/                 App de escritorio (Python)
 │   ├── engine/              Motor: hash, firmas, YARA, heurística, escáner, cuarentena, historial
-│   ├── protection/          Tiempo real: archivos (watchdog) y procesos (psutil)
+│   ├── protection/          Tiempo real: archivos (watchdog), procesos (psutil) y scripts (AMSI)
+│   ├── native/amsi/         (Fase 13) proveedor AMSI en C++ (MikaelAmsi.dll, 64 y 32 bits)
 │   ├── core/                Fábrica compartida por la CLI y la GUI
 │   ├── database/            SQLite local (schema.sql, db.py, preferencias, rules/)
 │   ├── config/              settings.toml + carga tipada
@@ -197,13 +202,15 @@ haya en cuarentena (sí eliminarlo).
 python main.py realtime                  # vigila carpetas y procesos (Ctrl+C para detener)
 python main.py realtime --report-only    # solo avisa: no aísla ni termina procesos
 python main.py realtime --no-processes   # solo carpetas
-python main.py realtime --no-files       # solo procesos
+python main.py realtime --no-files       # solo procesos (y scripts)
+python main.py realtime --no-scripts     # sin AMSI
 ```
 
 | Vigila | Cómo | Qué hace con lo MALICIOSO |
 |--------|------|---------------------------|
 | **Archivos** nuevos, modificados o renombrados en Descargas, Escritorio, Documentos, `%TEMP%` e Inicio | watchdog (Windows avisa de cada cambio) | Lo aísla en cuarentena |
 | **Procesos** nuevos | psutil, cada 2 segundos | Termina el proceso y aísla su ejecutable |
+| **Scripts** de PowerShell, VBScript/JScript, macros de Office y .NET, *antes* de ejecutarse | AMSI (ver abajo) | Bloquea su ejecución |
 
 Lo **sospechoso** solo se notifica. Configuración en `[realtime]` de `config/settings.toml`
 (carpetas, patrones ignorados, intervalo, política de respuesta).
@@ -220,6 +227,72 @@ Detalles:
 - Limitación: es un programa de usuario, así que detecta un proceso **después** de que
   arranca (hasta 2 s). Bloquearlo *antes* de que se ejecute requiere un driver de kernel,
   como hacen los antivirus comerciales.
+
+### Protección de scripts (AMSI)
+
+Mucho malware moderno no es un `.exe`: es una línea de PowerShell ofuscada que se
+descifra a sí misma en memoria, o una macro de Word. Ni el monitor de archivos ni el de
+procesos lo ven. **AMSI** (*Antimalware Scan Interface*) es la "ventanilla" de Windows por
+la que PowerShell, Windows Script Host, Office y .NET enseñan a los antivirus el código
+**ya desofuscado** justo antes de ejecutarlo.
+
+```
+PowerShell ──► amsi.dll (Windows) ──► MikaelAmsi.dll (C++, dentro de PowerShell)
+                                          │  tubería con nombre, límite de 2 s
+                                          ▼
+                               App de Mikael (Python) ──► motor: hash, YARA, heurística
+                                          │
+               AMSI_RESULT_DETECTED ◄──── bloquear / permitir
+```
+
+**Por qué hace falta C++.** Windows carga el proveedor como una DLL **dentro de cada
+proceso** que usa AMSI. No puede ser Python (habría que meter un intérprete entero en cada
+PowerShell). La DLL es mínima: lee el contenido, se lo pregunta a la app por una tubería
+y devuelve la respuesta. Las firmas y reglas son las mismas del resto del antivirus.
+
+Activarlo (una vez, en una terminal **de administrador**; el instalador lo ofrece como
+casilla):
+
+```powershell
+.\native\amsi\build.ps1                  # compila la DLL (64 y 32 bits); necesita Visual Studio C++
+python main.py amsi install              # copia la DLL a Archivos de programa y la registra
+python main.py amsi status               # ¿registrada? ¿la app escucha?
+python main.py amsi test                 # envía EICAR como lo haría PowerShell -> BLOQUEADO
+python main.py amsi uninstall            # quitarla
+```
+
+Con la protección en tiempo real activa, abre un PowerShell **nuevo** y escribe la cadena
+EICAR: PowerShell se negará a ejecutarla. (Defender, que también es proveedor AMSI,
+probablemente la bloquee antes; en el historial de Mikael verás si también la recibió.)
+
+| Resultado | Qué pasa |
+|-----------|----------|
+| MALICIOSO (firma o regla YARA) | Se **bloquea** (`[amsi] block_malicious`) y se avisa |
+| SOSPECHOSO (reglas de scripts, heurística) | Se **permite**, pero queda en el historial y se avisa |
+| App cerrada, colgada o con error | Se **permite** (*fail-open*): un fallo nuestro nunca rompe PowerShell ni Word |
+
+Decisiones y seguridad:
+
+- **La DLL vive en `C:\Program Files\Mikael Antivirus\AMSI`**, no en la carpeta de la app.
+  La app se instala por usuario, en una carpeta que cualquier programa del usuario puede
+  modificar; si la DLL se cargara desde ahí, un malware sin privilegios podría cambiarla y
+  ejecutarse dentro de un PowerShell de administrador.
+- Cada usuario tiene su tubería (`\\.\pipe\MikaelAntivirus.Amsi.<SID>`), solo accesible
+  por ese usuario y SYSTEM. La DLL se conecta en modo *identificación* (el servidor no puede
+  hacerse pasar por ella) y solo habla con un servidor que pertenezca al **mismo usuario**.
+- AMSI entrega el texto en UTF-16: se analiza tal cual y convertido a UTF-8, para que las
+  reglas YARA (escritas para texto normal) funcionen.
+- PowerShell puede pedir el mismo análisis muchas veces: caché por SHA-256 y un solo aviso
+  por minuto para el mismo contenido y proceso.
+- Si la app no responde en 2 s, la DLL permite y no vuelve a preguntar durante 10 s (así
+  PowerShell no se queda esperando en cada comando).
+- Límite de 8 MiB por análisis (lo que exceda se marca como truncado).
+- La DLL **no está firmada** (un certificado de firma de código cuesta dinero). Windows no
+  lo exige por defecto; si el equipo tiene `HKLM\SOFTWARE\Microsoft\AMSI\FeatureBits = 2`,
+  no la cargará (`amsi status` lo avisa).
+- Limitación conocida: como la app se instala por usuario, el propio `mikael-cli.exe` que
+  ejecuta `amsi install` está en una carpeta modificable. Una instalación para todo el
+  equipo cerraría ese hueco; queda como mejora futura.
 
 ### Actualización de firmas (Firebase)
 
@@ -418,6 +491,10 @@ mypy                                     # verificación de tipos (modo estricto
 La prueba `test_eicar_file_on_disk_is_detected` aparecerá como **skipped** si tu antivirus
 intercepta EICAR (es lo normal con Defender activo). La detección del hash EICAR se verifica
 igualmente en memoria.
+
+`tests/test_amsi_native.py` prueba la DLL en C++ de punta a punta con un banco de pruebas
+(`amsi_harness.exe`) que la carga como lo haría Windows, sin registrarla en el sistema. Se
+omite si no has compilado la DLL (`.\native\amsi\build.ps1`).
 
 ## Seguridad
 

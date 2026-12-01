@@ -25,7 +25,8 @@ web (sección Privacidad) y en el instalador, antes de instalar.
 
 ### Actualizaciones (activadas por defecto)
 
-Cada pocas horas, la app consulta a **Google Firebase** (Firestore y Cloud Storage) si
+Cada pocas horas, la app (y su servicio de protección de Windows, que tiene su propia base
+de firmas) consulta a **Google Firebase** (Firestore y Cloud Storage) si
 hay firmas nuevas o una versión nueva del programa, y las descarga. Para hacerlo no envía
 ningún dato tuyo. Como cualquier servidor, Google ve la dirección IP desde la que se
 conecta tu equipo y la hora. Mikael no guarda ni recibe esos registros.

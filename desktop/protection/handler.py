@@ -41,6 +41,7 @@ from engine.hash_analyzer import (
 )
 from engine.history import ThreatOrigin
 from engine.quarantine import QuarantineError, QuarantineManager
+from engine.system_safety import is_under
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,15 @@ class ResponsePolicy:
     quarantine_malicious: bool = True
     terminate_malicious_processes: bool = True
     block_malicious_scripts: bool = True
+    # Modo servicio (SYSTEM): lo que esté aquí dentro (Windows, Archivos de programa…)
+    # solo se avisa; nunca se aísla ni se termina. Ver engine/system_safety.py.
+    protected_roots: tuple[str, ...] = ()
+
+    def is_protected(self, path: str) -> bool:
+        return bool(self.protected_roots) and is_under(path, self.protected_roots)
+
+
+SYSTEM_FILE_NOTE = "Archivo del sistema: solo se avisa (el servicio nunca lo toca)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,7 +289,11 @@ class ThreatHandler:
         quarantine_id: str | None = None
         error: str | None = None
         can_quarantine = True
-        if result.verdict is Verdict.MALICIOUS and self._policy.terminate_malicious_processes:
+        if self._policy.is_protected(exe):
+            actions.append(ThreatAction.REPORTED)
+            error = SYSTEM_FILE_NOTE
+            can_quarantine = False
+        elif result.verdict is Verdict.MALICIOUS and self._policy.terminate_malicious_processes:
             if terminate(pid):
                 actions.append(ThreatAction.PROCESS_TERMINATED)
             else:
@@ -291,7 +305,7 @@ class ThreatHandler:
             more, quarantine_id, q_error = self._respond(result)
             actions.extend(more)
             error = error or q_error
-        else:
+        elif ThreatAction.REPORTED not in actions:
             actions.append(ThreatAction.REPORTED)
 
         return self._emit(
@@ -390,6 +404,8 @@ class ThreatHandler:
         """
         if not self._policy.quarantine_malicious or self._quarantine is None:
             return (), None, None
+        if self._policy.is_protected(path):
+            return (ThreatAction.REPORTED,), None, SYSTEM_FILE_NOTE
         try:
             with self._lock:
                 entry = self._quarantine.quarantine_file(path, threat_name, details=details)
@@ -411,6 +427,8 @@ class ThreatHandler:
         )
         if not should_quarantine:
             return (ThreatAction.REPORTED,), None, None
+        if self._policy.is_protected(result.path):
+            return (ThreatAction.REPORTED,), None, SYSTEM_FILE_NOTE
         assert self._quarantine is not None
         try:
             with self._lock:

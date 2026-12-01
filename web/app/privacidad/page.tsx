@@ -83,8 +83,8 @@ export default function PrivacyPage() {
             Actualizaciones (activadas por defecto)
           </h2>
           <p className="mt-4 text-ink-soft">
-            Cada pocas horas la app consulta a Google Firebase si hay firmas nuevas o una versión
-            nueva del programa, y las descarga. No envía ningún dato tuyo, pero, como cualquier
+            Cada pocas horas la app (y su servicio de protección de Windows) consulta a Google
+            Firebase si hay firmas nuevas o una versión nueva del programa, y las descarga. No envía ningún dato tuyo, pero, como cualquier
             servidor, Google ve la dirección IP de tu conexión y la hora. Nosotros no guardamos ni
             recibimos esos registros.
           </p>

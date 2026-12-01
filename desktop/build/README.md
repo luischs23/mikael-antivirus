@@ -15,7 +15,7 @@ C++"** para compilar el proveedor AMSI (`native\amsi\build.ps1`, lo llama `build
 | Archivo | Para qué |
 |---------|----------|
 | `prepare.py` | Genera en `generated/` el icono, la información de versión del `.exe` y un `.env` con **solo** las claves permitidas |
-| `mikael.spec` | PyInstaller: una carpeta con `MikaelAntivirus.exe` (ventana) y `mikael-cli.exe` (consola) |
+| `mikael.spec` | PyInstaller: una carpeta con `MikaelAntivirus.exe` (ventana), `mikael-cli.exe` (consola), `mikael-web-host.exe` (navegador) y `mikael-service.exe` (servicio de Windows) |
 | `gui_entry.py` | Punto de entrada de `MikaelAntivirus.exe` |
 | `installer.iss` | Inno Setup: instalador por usuario, inicio con Windows opcional y desinstalador |
 | `build.ps1` | Ejecuta todo en orden y prueba los ejecutables antes de crear el instalador |
@@ -96,12 +96,14 @@ firma los ejecutables, crea el instalador y lo firma también.
 
 | Qué | Dónde |
 |-----|-------|
-| Programa | `%LOCALAPPDATA%\Programs\Mikael Antivirus` (no requiere administrador) |
-| Datos: base, cuarentena, clave, registros | `%LOCALAPPDATA%\MikaelAntivirus` |
+| Programa (instalación como administrador, para todo el equipo) | `C:\Program Files\Mikael Antivirus` |
+| Servicio de Windows `MikaelAntivirus` (SYSTEM, inicio automático) | `C:\Program Files\Mikael Antivirus\mikael-service.exe` |
+| Datos del servicio: base, cuarentena, clave, registros (solo SYSTEM y administradores) | `C:\ProgramData\MikaelAntivirus` |
+| Datos de la app de cada usuario: historial de sus escaneos, ajustes | `%LOCALAPPDATA%\MikaelAntivirus` |
 | Inicio con Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` → `MikaelAntivirus` |
-| Señuelos anti-ransomware (ocultos; se quitan al desinstalar) | `!!!_mikael_senuelo.docx` y `zzz_mikael_senuelo.pdf` en Documentos, Escritorio e Imágenes |
+| Señuelos anti-ransomware (ocultos; se quitan al desinstalar) | `!!!_mikael_senuelo.docx` y `zzz_mikael_senuelo.pdf` en Documentos, Escritorio e Imágenes de cada usuario |
 | Puente de la extensión del navegador | `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.mikael.antivirus` (y el de Edge) → `%LOCALAPPDATA%\MikaelAntivirus\data\com.mikael.antivirus.json` → `mikael-web-host.exe` |
-| Proveedor AMSI (casilla opcional, pide administrador) | `C:\Program Files\Mikael Antivirus\AMSI\{x64,x86}\MikaelAmsi.dll` + `HKLM\SOFTWARE\Microsoft\AMSI\Providers` |
+| Proveedor AMSI (casilla opcional) | `C:\Program Files\Mikael Antivirus\AMSI\{x64,x86}\MikaelAmsi.dll` + `HKLM\SOFTWARE\Microsoft\AMSI\Providers` |
 
 Al desinstalar se pregunta si borrar los datos. Por defecto se conservan, porque la
 cuarentena podría contener archivos del usuario.

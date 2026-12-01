@@ -50,6 +50,7 @@ from engine.hash_analyzer import (
     from_long_path,
     to_long_path,
 )
+from engine.system_safety import delete_verified
 
 logger = logging.getLogger(__name__)
 
@@ -350,6 +351,8 @@ class QuarantineManager:
         quarantine_dir: Path,
         key: bytes,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
+        *,
+        verified_delete: bool = False,
     ) -> None:
         if len(key) != KEY_SIZE:
             raise ValueError("La clave debe tener 32 bytes")
@@ -357,6 +360,9 @@ class QuarantineManager:
         self._dir = quarantine_dir
         self._key = key
         self._chunk_size = chunk_size
+        # Modo servicio (SYSTEM): el original se borra comprobando su ruta real (ver
+        # engine/system_safety.py), para que un enlace no redirija el borrado.
+        self._verified_delete = verified_delete
 
     @classmethod
     def open(
@@ -365,8 +371,16 @@ class QuarantineManager:
         quarantine_dir: Path,
         key_path: Path,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
+        *,
+        verified_delete: bool = False,
     ) -> QuarantineManager:
-        return cls(conn, quarantine_dir, load_or_create_key(key_path), chunk_size)
+        return cls(
+            conn,
+            quarantine_dir,
+            load_or_create_key(key_path),
+            chunk_size,
+            verified_delete=verified_delete,
+        )
 
     @property
     def directory(self) -> Path:
@@ -472,7 +486,10 @@ class QuarantineManager:
                         entry.quarantined_at.isoformat(),
                     ),
                 )
-                _remove_file(long_path)
+                if self._verified_delete:
+                    delete_verified(long_path)
+                else:
+                    _remove_file(long_path)
         except OSError as exc:
             _unlink_quietly(vault)
             kind = classify_os_error(exc)

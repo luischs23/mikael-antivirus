@@ -12,7 +12,7 @@
 Solo los archivos que compila este proyecto, a partir del código de este repositorio y en
 GitHub Actions ([`.github/workflows/build.yml`](.github/workflows/build.yml)):
 
-- `MikaelAntivirus.exe`, `mikael-cli.exe` y `mikael-web-host.exe`
+- `MikaelAntivirus.exe`, `mikael-cli.exe`, `mikael-web-host.exe` y `mikael-service.exe`
 - `MikaelAmsi.dll` (64 y 32 bits)
 - El instalador `MikaelAntivirus-X.Y.Z.exe`
 

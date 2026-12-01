@@ -1,10 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
 """Especificación de PyInstaller para Mikael Antivirus.
 
-Genera UNA carpeta (modo onedir) con dos programas que comparten las mismas librerías:
+Genera UNA carpeta (modo onedir) con varios programas que comparten las librerías:
 
 * MikaelAntivirus.exe  - la app de ventana (sin consola).
 * mikael-cli.exe       - la línea de comandos (scan, update, quarantine...).
+* mikael-web-host.exe  - el puente de la extensión del navegador.
+* mikael-service.exe   - el servicio de Windows (protección como SYSTEM, Fase 19).
 
 Por qué onedir y no onefile: un .exe "onefile" se descomprime en %TEMP% cada vez que
 arranca. Es más lento y es justo lo que muchos antivirus (incluida la heurística de
@@ -53,6 +55,10 @@ datas.append((str(DESKTOP / "browser" / "extension"), "browser/extension"))
 hiddenimports = [
     # watchdog elige el observador de Windows en tiempo de ejecución.
     "watchdog.observers.read_directory_changes",
+    # pywin32: el servicio lo necesita y PyInstaller no siempre lo ve (Fase 19).
+    "win32timezone",
+    "servicemanager",
+    "win32serviceutil",
 ]
 excludes = [
     "tkinter", "pytest", "_pytest", "mypy", "ruff", "pytestqt",
@@ -76,6 +82,8 @@ gui = analysis(DESKTOP / "build" / "gui_entry.py")
 cli = analysis(DESKTOP / "main.py")
 # Puente de la extensión del navegador: lo arranca Chrome/Edge (native messaging).
 host = analysis(DESKTOP / "build" / "web_host_entry.py")
+# Servicio de Windows: lo arranca el administrador de servicios (sin consola).
+service = analysis(DESKTOP / "build" / "service_entry.py")
 
 common = {
     "exclude_binaries": True,
@@ -87,6 +95,9 @@ gui_exe = EXE(PYZ(gui.pure), gui.scripts, [], name="MikaelAntivirus", console=Fa
 cli_exe = EXE(PYZ(cli.pure), cli.scripts, [], name="mikael-cli", console=True, **common)  # noqa: F821
 # De consola: el navegador le habla por la entrada/salida estándar (no abre ventana).
 host_exe = EXE(PYZ(host.pure), host.scripts, [], name="mikael-web-host", console=True, **common)  # noqa: F821
+service_exe = EXE(  # noqa: F821
+    PYZ(service.pure), service.scripts, [], name="mikael-service", console=False, **common  # noqa: F821
+)
 
 coll = COLLECT(  # noqa: F821
     gui_exe,
@@ -98,5 +109,8 @@ coll = COLLECT(  # noqa: F821
     host_exe,
     host.binaries,
     host.datas,
+    service_exe,
+    service.binaries,
+    service.datas,
     name="MikaelAntivirus",
 )

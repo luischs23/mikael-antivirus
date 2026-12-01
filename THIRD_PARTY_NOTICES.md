@@ -15,6 +15,7 @@ compatibles con la GPL-3.0 y conservan la suya: este archivo es su aviso de auto
 | [cffi](https://github.com/python-cffi/cffi) / [pycparser](https://github.com/eliben/pycparser) | MIT-0 / BSD-3-Clause | Dependencias de cryptography |
 | [watchdog](https://github.com/gorakhargosh/watchdog) | Apache-2.0 | Protección en tiempo real (cambios en carpetas) |
 | [psutil](https://github.com/giampaolo/psutil) | BSD-3-Clause | Procesos en ejecución |
+| [pywin32](https://github.com/mhammond/pywin32) | PSF-2.0 | Servicio de Windows, tubería con permisos y autoprotección |
 | [NumPy](https://numpy.org/) | BSD-3-Clause (y otras permisivas) | Aprendizaje automático |
 | [pefile](https://github.com/erocarrera/pefile) | MIT | Análisis de ejecutables de Windows |
 | [signify](https://github.com/ralphje/signify) | MIT | Lectura de firmas Authenticode |

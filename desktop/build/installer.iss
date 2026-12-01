@@ -4,15 +4,18 @@
 ;   ISCC.exe /DMyAppVersion=1.0.0 build\installer.iss
 ;
 ; Decisiones:
-;  - Instalación POR USUARIO (PrivilegesRequired=lowest): no pide permisos de
-;    administrador. Se instala en %LOCALAPPDATA%\Programs\Mikael Antivirus.
+;  - Instalación PARA TODO EL EQUIPO, como administrador (Fase 19), en
+;    C:\Program Files\Mikael Antivirus. Lo exige el servicio de Windows: corre como
+;    SYSTEM, así que su programa debe estar en una carpeta que solo un administrador
+;    pueda modificar (si no, cualquier programa podría cambiarlo y ejecutarse como SYSTEM).
+;  - Servicio "MikaelAntivirus": protección en tiempo real aunque la ventana esté
+;    cerrada, con autoprotección (solo un administrador puede detenerlo) y reinicio
+;    automático si se cae. Lo instala "mikael-cli service install".
 ;  - Inicio con Windows opcional (marcado por defecto) en HKCU\...\Run, el mismo valor
 ;    que gestiona la app desde Configuración.
 ;  - Al desinstalar se PREGUNTA si borrar los datos (historial, cuarentena, ajustes).
 ;    Por defecto se conservan: la cuarentena podría contener archivos del usuario.
-;  - Protección de scripts (AMSI), opcional: Windows solo acepta proveedores AMSI
-;    registrados para todo el equipo, así que esa tarea pide permiso de administrador
-;    UNA vez (mikael-cli amsi install). El resto sigue instalándose sin permisos.
+;  - Protección de scripts (AMSI), opcional: registra una DLL para todo el equipo.
 
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
@@ -21,6 +24,9 @@
 #define MySourceUrl "https://github.com/luischs23/mikael-antivirus"
 #define MyAppExe "MikaelAntivirus.exe"
 #define MyDataDir "{localappdata}\MikaelAntivirus"
+; Datos del servicio (base, cuarentena, firmas): solo SYSTEM y administradores.
+#define MyServiceDataDir "{commonappdata}\MikaelAntivirus"
+#define MyServiceName "MikaelAntivirus"
 
 [Setup]
 ; El AppId identifica a la app para actualizar y desinstalar: NUNCA debe cambiar.
@@ -45,7 +51,9 @@ InfoBeforeFile=installer_info.txt
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
+; El inicio con Windows y el puente del navegador son de la persona que instala (HKCU).
+UsedUserAreasWarning=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -66,7 +74,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Tasks]
 Name: "startup"; Description: "Iniciar {#MyAppName} con Windows (recomendado)"; GroupDescription: "Protección:"
-Name: "amsi"; Description: "Analizar scripts de PowerShell y macros antes de ejecutarse (AMSI; pedirá permiso de administrador)"; GroupDescription: "Protección:"
+Name: "amsi"; Description: "Analizar scripts de PowerShell y macros antes de ejecutarse (AMSI)"; GroupDescription: "Protección:"
 Name: "desktopicon"; Description: "Crear un acceso directo en el escritorio"; GroupDescription: "Accesos directos:"; Flags: unchecked
 
 [Files]
@@ -91,13 +99,17 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ; Registra el puente de la extensión en Chrome y Edge (HKCU: no pide permisos).
 Filename: "{app}\mikael-cli.exe"; Parameters: "web install-host"; Flags: runhidden waituntilterminated; StatusMsg: "Preparando la protección web..."
 ; Copia la DLL a Archivos de programa y la registra en HKLM (ver protection/amsi_registration.py).
-Filename: "{app}\mikael-cli.exe"; Parameters: "amsi install"; Verb: "runas"; Flags: shellexec runhidden waituntilterminated; Tasks: amsi; StatusMsg: "Activando la protección de scripts (AMSI)..."
+Filename: "{app}\mikael-cli.exe"; Parameters: "amsi install"; Flags: runhidden waituntilterminated; Tasks: amsi; StatusMsg: "Activando la protección de scripts (AMSI)..."
+; El servicio de Windows (o su actualización): permisos, recuperación y arranque.
+Filename: "{app}\mikael-cli.exe"; Parameters: "service install"; Flags: runhidden waituntilterminated; StatusMsg: "Instalando el servicio de protección..."
 Filename: "{app}\{#MyAppExe}"; Description: "Abrir {#MyAppName}"; Flags: nowait postinstall skipifsilent
 ; Actualización desde la propia app (updater/app_updater.py la lanza con /SILENT
 ; /AUTOUPDATE=1 y se cierra): al terminar, volver a abrirla.
 Filename: "{app}\{#MyAppExe}"; Flags: nowait; Check: IsAutoUpdate
 
 [UninstallRun]
+; Primero el servicio: detenerlo y quitarlo (si no, sus archivos estarían en uso).
+Filename: "{app}\mikael-cli.exe"; Parameters: "service uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "QuitarServicio"
 ; Cerrar la app (y la protección en tiempo real) antes de borrar sus archivos.
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM {#MyAppExe} /F"; Flags: runhidden; RunOnceId: "CerrarMikael"
 ; Quitar los archivos señuelo anti-ransomware de Documentos, Escritorio e Imágenes.
@@ -114,6 +126,18 @@ const
 function IsAutoUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:AUTOUPDATE|0}') = '1';
+end;
+
+// Al actualizar, el servicio tiene mikael-service.exe abierto: hay que detenerlo antes
+// de copiar los archivos nuevos ("net stop" espera a que se detenga del todo). Después,
+// "service install" lo vuelve a configurar y a arrancar.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\net.exe'), 'stop {#MyServiceName}', '', SW_HIDE,
+       ewWaitUntilTerminated, ResultCode);
+  Result := '';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -134,13 +158,17 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     DataDir := ExpandConstant('{#MyDataDir}');
-    if DirExists(DataDir) then
+    if DirExists(DataDir) or DirExists(ExpandConstant('{#MyServiceDataDir}')) then
     begin
       if MsgBox('¿Eliminar también tus datos de Mikael Antivirus?' + #13#10#13#10 +
                 'Incluye el historial, la configuración y los archivos en cuarentena.' + #13#10 +
-                'Si eliges No, se conservan en:' + #13#10 + DataDir,
+                'Si eliges No, se conservan en:' + #13#10 + DataDir + #13#10 +
+                ExpandConstant('{#MyServiceDataDir}'),
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      begin
         DelTree(DataDir, True, True, True);
+        DelTree(ExpandConstant('{#MyServiceDataDir}'), True, True, True);
+      end;
     end;
   end;
 end;

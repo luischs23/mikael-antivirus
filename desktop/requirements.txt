@@ -12,3 +12,5 @@ pefile==2024.8.26
 # EMBER2024 calculó sus datos con la API de signify < 0.8 (SignedPEFile).
 signify>=0.7.1,<0.8
 mmh3>=4.1,<6
+# Fase 19: servicio de Windows, tubería con permisos y autoprotección.
+pywin32>=306; sys_platform == "win32"

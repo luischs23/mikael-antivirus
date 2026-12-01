@@ -28,9 +28,14 @@ class RealtimeService(QObject):
     state_changed = Signal(bool)
     error = Signal(str)
 
-    def __init__(self, services: AppServices, parent: QObject | None = None) -> None:
+    def __init__(
+        self, services: AppServices, parent: QObject | None = None, *, scripts_only: bool = False
+    ) -> None:
         super().__init__(parent)
         self._services = services
+        # Con el servicio de Windows instalado, la app solo atiende AMSI (scripts): su
+        # tubería es de cada usuario. Archivos, procesos y ransomware son del servicio.
+        self._scripts_only = scripts_only
         self._protection: RealtimeProtection | None = None
         self._conn: sqlite3.Connection | None = None
         self.watched_paths: list[str] = []
@@ -43,6 +48,8 @@ class RealtimeService(QObject):
         if self.is_running:
             return True
         settings = self._services.settings
+        if self._scripts_only and not settings.amsi_enabled:
+            return False
         try:
             # Conexión propia, compartida por los hilos de los monitores bajo el
             # candado del ThreatHandler.
@@ -57,7 +64,14 @@ class RealtimeService(QObject):
                 else None
             )
             handler = ThreatHandler(engine, manager, policy, on_event=self._from_worker_thread)
-            protection = RealtimeProtection(handler, factory.build_realtime_config(settings))
+            everything = not self._scripts_only
+            config = factory.build_realtime_config(
+                settings,
+                watch_files=everything,
+                watch_processes=everything,
+                watch_ransomware=everything,
+            )
+            protection = RealtimeProtection(handler, config)
             protection.start()
         except (OSError, sqlite3.Error, QuarantineError) as exc:
             logger.exception("No se pudo iniciar la protección en tiempo real")
@@ -83,9 +97,13 @@ class RealtimeService(QObject):
 
     def restart(self) -> None:
         """Aplica una configuración nueva (p. ej. tras guardar preferencias)."""
-        if self.is_running:
+        if self.is_running or self._scripts_only:
             self.stop()
             self.start()
+
+    def shutdown(self) -> None:
+        """Al cerrar la app (aquí, la protección vive en la app: se detiene)."""
+        self.stop()
 
     def resolve_ransomware(self, incident_id: str, terminate: bool) -> str:
         """Decisión del usuario sobre un proceso congelado. Devuelve el mensaje a mostrar.

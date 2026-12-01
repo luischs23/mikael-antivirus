@@ -40,6 +40,11 @@ con panel de administración (Next.js + Firebase). Monorepo.
 > comprobación de contraseñas filtradas sin enviar la contraseña (k-anonimato) y **modo no
 > molestar** durante juegos o pantalla completa (`tools shred/password/quiet`).
 >
+> **Fase 19:** **servicio de Windows y autoprotección**: la protección en tiempo real corre
+> como SYSTEM aunque la ventana esté cerrada y vigila a todos los usuarios del equipo; solo
+> un administrador puede detenerla o debilitarla, se reinicia sola si se cae y la app avisa
+> si alguien la detiene (`service install/status/pause/resume`).
+>
 > Compilar el instalador: [desktop/build/README.md](desktop/build/README.md).
 > Instrucciones de la web: [web/README.md](web/README.md).
 >
@@ -314,9 +319,8 @@ Decisiones y seguridad:
 - La DLL **no está firmada** (un certificado de firma de código cuesta dinero). Windows no
   lo exige por defecto; si el equipo tiene `HKLM\SOFTWARE\Microsoft\AMSI\FeatureBits = 2`,
   no la cargará (`amsi status` lo avisa).
-- Limitación conocida: como la app se instala por usuario, el propio `mikael-cli.exe` que
-  ejecuta `amsi install` está en una carpeta modificable. Una instalación para todo el
-  equipo cerraría ese hueco; queda como mejora futura.
+- Desde la Fase 19 la app se instala para todo el equipo (Archivos de programa), así que
+  el `mikael-cli.exe` que ejecuta `amsi install` ya no está en una carpeta modificable.
 
 ### Anti-ransomware
 
@@ -483,6 +487,55 @@ aplicación a pantalla completa o el modo presentación. Mientras tanto, los avi
 (firmas actualizadas, versión nueva…) se guardan y se muestran juntos al terminar; las
 **amenazas se avisan siempre** y la protección nunca se pausa. Se desactiva en
 Configuración → Apariencia. `tools quiet` muestra el estado actual.
+
+### Servicio de Windows y autoprotección (Fase 19)
+
+El instalador (ahora como administrador, en `C:\Program Files`) instala el servicio
+**MikaelAntivirus**, que corre como SYSTEM y arranca con Windows:
+
+```text
+mikael-service.exe (SYSTEM) ── vigila Descargas, Escritorio… de TODOS los usuarios,
+       │                       procesos y ransomware; cuarentena en C:\ProgramData
+       │  tubería con permisos  (\\.\pipe\MikaelAntivirus.Service)
+       ▼
+MikaelAntivirus.exe (cada usuario) ── panel: estado, avisos, decisiones, AMSI (scripts)
+```
+
+**Quién puede hacer qué.** Cualquier usuario consulta el estado, recibe los avisos,
+refuerza la configuración y reanuda la protección. Lo que la **debilita** (pausarla,
+desactivar partes, añadir exclusiones, subir el umbral, reanudar un proceso congelado,
+restaurar desde la cuarentena) exige un **administrador elevado**: la app lo repite
+con `mikael-cli` pasando por la pantalla de UAC. Así un virus que corre como el usuario
+no puede apagar el antivirus pidiéndoselo al servicio.
+
+**Autoprotección (sin controlador del núcleo):**
+
+| Medida | Cómo |
+|---|---|
+| Solo un administrador puede detener el servicio | Lista de permisos del servicio (los usuarios pueden consultarlo y arrancarlo, no pararlo) |
+| Se reinicia solo si se cae | Acciones de recuperación: 5 s, 10 s y 30 s |
+| Su proceso no se puede terminar ni manipular | Lista de permisos del proceso: los demás solo ven su nombre |
+| Sus datos no se pueden tocar | `C:\ProgramData\MikaelAntivirus`: solo SYSTEM y administradores |
+| Nadie puede suplantarlo | La tubería se crea con `FIRST_PIPE_INSTANCE` y sin permiso de "crear instancias" para usuarios; la app comprueba que al otro lado está el `mikael-service.exe` instalado, en la sesión de servicios |
+| Aviso de manipulación | Si el servicio deja de responder, la app avisa ("La protección se ha detenido") e intenta arrancarlo |
+
+**Salvaguardas por correr como SYSTEM** (`engine/system_safety.py`): lo que esté en
+Windows, Archivos de programa o `ProgramData\Microsoft` solo se avisa, nunca se aísla ni
+se termina (un falso positivo no puede romper Windows); nunca se congelan ni terminan
+procesos del sistema; y los borrados se hacen **por handle tras comprobar la ruta real**,
+para que un virus no pueda cambiar una carpeta por un enlace (*junction*) y conseguir que
+SYSTEM borre otro archivo. Los señuelos no se escriben a través de enlaces.
+
+Límite honesto: un programa que ya es **administrador** puede saltarse todo esto (por
+ejemplo con el privilegio de depuración). Impedirlo exige un controlador del núcleo
+firmado por Microsoft y el modo "proceso protegido" (ELAM/PPL).
+
+```powershell
+python main.py service status        # estado del servicio y de su autoprotección
+python main.py service pause         # como administrador
+python main.py service run           # probarlo en una consola, sin instalarlo
+python main.py service quarantine list
+```
 
 ### Actualización de firmas (Firebase)
 

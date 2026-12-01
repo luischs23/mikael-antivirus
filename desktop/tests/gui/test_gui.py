@@ -167,7 +167,7 @@ def test_quarantine_view_restore_and_delete(
     for name in ("a.exe", "b.exe"):
         f = tmp_path / name
         f.write_bytes(name.encode())
-        services.quarantine().quarantine_file(f, threat_name=f"Test.{name}")
+        services.local_quarantine().quarantine_file(f, threat_name=f"Test.{name}")
         files.append(f)
 
     window.navigate("quarantine")
@@ -195,7 +195,7 @@ def test_restore_conflict_is_reported(
 ) -> None:
     f = tmp_path / "a.exe"
     f.write_bytes(b"1")
-    services.quarantine().quarantine_file(f, threat_name="Test")
+    services.local_quarantine().quarantine_file(f, threat_name="Test")
     f.write_bytes(b"nuevo")  # ya existe otro archivo con ese nombre
     window.navigate("quarantine")
     select_row(window.quarantine_view.table, 0)

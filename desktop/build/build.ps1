@@ -84,6 +84,8 @@ try {
     try {
         Invoke-Tool "mikael-cli.exe" { & "$App\mikael-cli.exe" signatures count }
         if (-not (Test-Path "$App\mikael-web-host.exe")) { throw "Falta mikael-web-host.exe (puente del navegador)" }
+        if (-not (Test-Path "$App\mikael-service.exe")) { throw "Falta mikael-service.exe (servicio de Windows)" }
+        Invoke-Tool "mikael-cli.exe service --help" { & "$App\mikael-cli.exe" service --help }
         if (-not (Test-Path "$App\_internal\browser\extension\manifest.json")) { throw "Falta la extensión del navegador" }
         foreach ($arch in "x64", "x86") {
             if (-not (Test-Path "$App\_internal\amsi\$arch\MikaelAmsi.dll")) { throw "Falta la DLL AMSI ($arch) en el paquete" }

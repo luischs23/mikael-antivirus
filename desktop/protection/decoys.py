@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from engine.system_safety import delete_verified, real_path_matches
+
 logger = logging.getLogger(__name__)
 
 DOCX_NAME = "!!!_mikael_senuelo.docx"
@@ -109,10 +111,15 @@ def _set_attributes(path: Path, attributes: int) -> None:
 class DecoyManager:
     """Crea, comprueba y quita los señuelos de ``folders``."""
 
-    def __init__(self, manifest_path: Path, folders: Iterable[str | Path]) -> None:
+    def __init__(
+        self, manifest_path: Path, folders: Iterable[str | Path], *, strict: bool = False
+    ) -> None:
         self._manifest = manifest_path
         self._folders = [Path(f) for f in dict.fromkeys(str(f) for f in folders)]
         self._by_path: dict[str, Decoy] = {}
+        # Modo servicio (SYSTEM): nada de escribir ni borrar a través de enlaces o uniones
+        # (ver engine/system_safety.py). Una carpeta que sea un enlace se queda sin señuelos.
+        self._strict = strict
 
     @property
     def folders(self) -> list[Path]:
@@ -210,8 +217,10 @@ class DecoyManager:
         self._by_path = {}
         return removed
 
-    @staticmethod
-    def _write(path: Path, content: bytes) -> None:
+    def _write(self, path: Path, content: bytes) -> None:
+        if self._strict:
+            self._write_strict(path, content)
+            return
         if path.exists():
             # Windows no deja sobrescribir un archivo oculto sin quitarle antes el atributo.
             _set_attributes(path, _FILE_ATTRIBUTE_NORMAL)
@@ -219,11 +228,23 @@ class DecoyManager:
         _set_attributes(path, _FILE_ATTRIBUTE_HIDDEN)
 
     @staticmethod
-    def _delete(path: Path) -> bool:
-        if path.name not in DECOY_NAMES or not path.exists():
+    def _write_strict(path: Path, content: bytes) -> None:
+        if not real_path_matches(path.parent):
+            raise OSError(f"{path.parent} es (o atraviesa) un enlace: sin señuelos")
+        if os.path.lexists(path):
+            delete_verified(path)
+        with open(path, "xb") as file:  # "x": nunca se reescribe algo que apareció entre medias
+            file.write(content)
+        _set_attributes(path, _FILE_ATTRIBUTE_HIDDEN)
+
+    def _delete(self, path: Path) -> bool:
+        if path.name not in DECOY_NAMES or not os.path.lexists(path):
             return False  # nunca se borra algo que no sea un señuelo nuestro
-        _set_attributes(path, _FILE_ATTRIBUTE_NORMAL)
         try:
+            if self._strict:
+                delete_verified(path)
+                return True
+            _set_attributes(path, _FILE_ATTRIBUTE_NORMAL)
             path.unlink()
         except OSError as exc:
             logger.warning("No se pudo borrar el señuelo %s: %s", path, exc)

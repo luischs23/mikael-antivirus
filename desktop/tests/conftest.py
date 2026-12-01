@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
@@ -15,6 +16,10 @@ from engine.heuristics import HeuristicEngine
 from engine.quarantine import QuarantineManager
 from engine.signatures import Signature, SignatureStore
 from engine.yara_engine import YaraEngine
+
+# Las pruebas nunca usan el servicio de Windows real aunque esté instalado en el equipo
+# (las del servicio crean el suyo, con una tubería propia).
+os.environ["MIKAEL_NO_SERVICE"] = "1"
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 RULES_DIR = Path(__file__).parent.parent / "database" / "rules"

@@ -21,13 +21,14 @@ import psutil
 
 from engine.exclusions import ExclusionRules
 from engine.scan_targets import expand_env
+from engine.system_safety import guarded
 from protection.amsi_protocol import AmsiAction, AmsiRequest
 from protection.amsi_server import AmsiServer, AmsiServerError
 from protection.decoys import DecoyManager
 from protection.file_monitor import DEFAULT_SETTLE_SECONDS, FileMonitor
 from protection.handler import ScriptSample, ThreatHandler
-from protection.process_monitor import DEFAULT_INTERVAL, ProcessMonitor
-from protection.ransomware import RansomwareGuard
+from protection.process_monitor import DEFAULT_INTERVAL, ProcessMonitor, terminate_process
+from protection.ransomware import RansomwareGuard, suspend_process
 from protection.ransomware_signals import DEFAULT_THRESHOLD, DEFAULT_WINDOW_SECONDS
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,9 @@ class RealtimeConfig:
     ransomware_threshold: int = DEFAULT_THRESHOLD
     ransomware_window: float = DEFAULT_WINDOW_SECONDS
     decoy_manifest: Path | None = None  # sin manifiesto no hay señuelos
+    # Servicio de Windows (SYSTEM): nunca congelar ni terminar procesos del sistema y no
+    # escribir ni borrar señuelos a través de enlaces (ver engine/system_safety.py).
+    system_mode: bool = False
 
 
 def process_name(pid: int | None) -> str | None:
@@ -82,6 +86,8 @@ class RealtimeProtection:
         self.config = config
         self.file_monitor: FileMonitor | None = None
         self.process_monitor: ProcessMonitor | None = None
+        system = config.system_mode
+        terminate = guarded(terminate_process, "terminar") if system else terminate_process
         if config.watch_files:
             self.file_monitor = FileMonitor(
                 config.watch_paths,
@@ -96,6 +102,7 @@ class RealtimeProtection:
                 interval=config.process_interval,
                 scan_existing=config.scan_running_on_start,
                 exclusions=config.exclusions,
+                terminator=terminate,
             )
         self.amsi_server: AmsiServer | None = None
         self.amsi_error: str | None = None
@@ -104,7 +111,7 @@ class RealtimeProtection:
         self.ransomware: RansomwareGuard | None = None
         if config.watch_ransomware:
             decoys = (
-                DecoyManager(config.decoy_manifest, config.ransomware_folders)
+                DecoyManager(config.decoy_manifest, config.ransomware_folders, strict=system)
                 if config.ransomware_decoys and config.decoy_manifest is not None
                 else None
             )
@@ -115,6 +122,8 @@ class RealtimeProtection:
                 threshold=config.ransomware_threshold,
                 window=config.ransomware_window,
                 exclusions=config.exclusions,
+                suspend=guarded(suspend_process, "congelar") if system else suspend_process,
+                terminate=terminate,
             )
 
     @property

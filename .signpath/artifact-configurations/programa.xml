@@ -19,6 +19,9 @@
     <pe-file path="mikael-web-host.exe" product-name="Mikael Antivirus" product-version="${version}">
       <authenticode-sign />
     </pe-file>
+    <pe-file path="mikael-service.exe" product-name="Mikael Antivirus" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
     <pe-file path="_internal/amsi/x64/MikaelAmsi.dll" product-name="Mikael Antivirus" product-version="${version}">
       <authenticode-sign />
     </pe-file>

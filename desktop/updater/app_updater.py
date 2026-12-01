@@ -304,10 +304,27 @@ def is_installed_build() -> bool:
 
 
 def launch_installer(installer: Path) -> None:
-    """Lanza el instalador sin esperar a que termine. Después, la app debe cerrarse."""
-    flags = 0
+    """Lanza el instalador sin esperar a que termine. Después, la app debe cerrarse.
+
+    Desde la Fase 19 el instalador necesita permisos de administrador (instala el
+    servicio de Windows): se lanza con el verbo ``runas`` y Windows muestra la UAC.
+    """
     if sys.platform == "win32":
-        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        try:
+            os.startfile(  # ruta verificada: SHA-256 + firma Ed25519
+                str(installer), "runas", subprocess.list2cmdline(INSTALLER_ARGS)
+            )
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1223:  # la persona canceló la UAC
+                raise UpdateError(
+                    "Actualización cancelada: hacen falta permisos de administrador.",
+                    UpdateErrorKind.LOCAL,
+                ) from exc
+            raise UpdateError(
+                f"No se pudo iniciar el instalador: {exc}", UpdateErrorKind.LOCAL
+            ) from exc
+        return
+    flags = 0
     try:
         subprocess.Popen(  # ruta verificada: SHA-256 + firma Ed25519
             [str(installer), *INSTALLER_ARGS],

@@ -218,7 +218,7 @@ class ScanView(QWidget):
         if not common.confirm(self, "Aislar archivos", f"¿Aislar {len(targets)} archivo(s)?{note}"):
             return
         errors: dict[str, str] = {}
-        manager = self._services.quarantine()
+        manager = self._services.local_quarantine()
         for threat in targets:
             try:
                 manager.quarantine_result(threat)

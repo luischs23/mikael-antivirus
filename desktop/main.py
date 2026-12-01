@@ -25,6 +25,7 @@ import logging
 import sqlite3
 import sys
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
@@ -44,6 +45,7 @@ from rich.table import Table
 
 from config.settings import DESKTOP_DIR, Settings, SettingsError, load_settings
 from core import factory
+from core.elevation import write_report
 from database.db import DatabaseError, connect
 from engine.detection import DetectionEngine, Verdict
 from engine.email_scan import ISSUE_LABELS, is_mbox, iter_mbox, thunderbird_mailboxes
@@ -84,6 +86,10 @@ from protection.process_monitor import terminate_process
 from protection.ransomware import THREAT_NAME as RANSOMWARE_THREAT
 from protection.ransomware import can_quarantine, resume_process
 from protection.realtime import RealtimeProtection, process_name
+from service import winservice
+from service.client import ServiceClient
+from service.paths import PIPE_NAME, SERVICE_EXE, normalize_pipe_name
+from service.protocol import ServiceError
 from tools import pwned, shredder
 from tools.quiet_mode import BUSY_STATES, STATE_LABELS, notification_state
 from updater.app_updater import (
@@ -172,6 +178,12 @@ tools_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(tools_app, name="tools")
+service_app = typer.Typer(
+    help="Servicio de Windows: la protección en tiempo real como SYSTEM.", no_args_is_help=True
+)
+app.add_typer(service_app, name="service")
+service_quarantine_app = typer.Typer(help="Cuarentena del servicio.", no_args_is_help=True)
+service_app.add_typer(service_quarantine_app, name="quarantine")
 release_app = typer.Typer(
     help="Publicar versiones del programa (para el administrador).", no_args_is_help=True
 )
@@ -1402,6 +1414,292 @@ def tools_quiet() -> None:
         f"Estado: {STATE_LABELS[state]}. "
         + ("Los avisos leves se guardarán para después." if busy else "Los avisos se muestran.")
     )
+
+
+# --------------------------------------------------------------------------- servicio
+
+ReportOpt = Annotated[
+    Path | None,
+    typer.Option("--report", hidden=True, help="Archivo JSON con el resultado (para la app)."),
+]
+PipeOpt = Annotated[
+    str | None,
+    typer.Option("--pipe", hidden=True, help="Otra tubería (para probar 'service run')."),
+]
+
+
+def _service_client(pipe_name: str | None) -> ServiceClient:
+    if pipe_name:  # servicio de prueba en una consola: no hay ejecutable instalado que verificar
+        return ServiceClient(normalize_pipe_name(pipe_name), verify=None)
+    return ServiceClient()
+
+
+def _service_do(report: Path | None, action: Callable[[], str]) -> None:
+    """Ejecuta una orden del servicio, la muestra y la deja en ``--report``."""
+    try:
+        message = action()
+    except (ServiceError, winservice.ServiceControlError) as exc:
+        write_report(report, False, str(exc))
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        if isinstance(exc, ServiceError) and exc.needs_admin:
+            err_console.print("Ábrelo como administrador (clic derecho > Ejecutar como admin).")
+        raise typer.Exit(EXIT_ERROR) from exc
+    write_report(report, True, message)
+    console.print(f"[green]✔[/green] {escape(message)}")
+
+
+@service_app.command("install")
+def service_install(
+    exe: Annotated[
+        Path | None, typer.Option("--exe", help="mikael-service.exe (por defecto, junto a la CLI).")
+    ] = None,
+    no_start: Annotated[bool, typer.Option("--no-start", help="No arrancarlo.")] = False,
+) -> None:
+    """Instala el servicio con su autoprotección (como administrador; lo hace el instalador)."""
+    target = exe or Path(sys.executable).parent / SERVICE_EXE
+
+    def run() -> str:
+        winservice.install(target.resolve())
+        if not no_start:
+            winservice.start()
+        return f"Servicio instalado ({target})" + ("." if no_start else " y en marcha.")
+
+    _service_do(None, run)
+
+
+@service_app.command("uninstall")
+def service_uninstall() -> None:
+    """Detiene y quita el servicio (como administrador; lo hace el desinstalador)."""
+
+    def run() -> str:
+        winservice.uninstall()
+        return "Servicio desinstalado."
+
+    _service_do(None, run)
+
+
+@service_app.command("start")
+def service_start() -> None:
+    """Arranca el servicio (cualquier usuario puede)."""
+
+    def run() -> str:
+        winservice.start()
+        return "Servicio en marcha."
+
+    _service_do(None, run)
+
+
+@service_app.command("stop")
+def service_stop() -> None:
+    """Detiene el servicio (solo un administrador). Se volverá a iniciar con Windows."""
+
+    def run() -> str:
+        winservice.stop()
+        return "Servicio detenido."
+
+    _service_do(None, run)
+
+
+@service_app.command("status")
+def service_status(
+    pipe_name: PipeOpt = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Salida en JSON.")] = False,
+) -> None:
+    """Estado del servicio y de su autoprotección. Código 1 si no está protegiendo."""
+    state = winservice.query()
+    security = winservice.service_security() if state is not None else None
+    try:
+        status: dict[str, Any] = _service_client(pipe_name).status()
+    except ServiceError as exc:
+        status = {"error": str(exc)}
+    if as_json:
+        data = {"service": state, "users_can_stop": security[1] if security else None, **status}
+        data.pop("ok", None)
+        console.print_json(json.dumps(data, ensure_ascii=False))
+    else:
+        console.print(f"Servicio de Windows: {state or 'no instalado'}")
+        if security is not None:
+            safe = "[red]NO[/red]" if security[1] else "[green]sí[/green]"
+            console.print(f"Solo un administrador puede detenerlo: {safe}")
+        if "error" in status:
+            console.print(f"[yellow]{escape(str(status['error']))}[/yellow]")
+        else:
+            active = "[green]activa[/green]" if status.get("protecting") else "[red]PAUSADA[/red]"
+            console.print(f"Protección: {active}   Firmas: {status.get('signatures')}")
+            console.print(f"Carpetas vigiladas: {len(status.get('watched') or [])}")
+            for name, on in (status.get("self_protection") or {}).items():
+                console.print(f"Autoprotección ({name}): {'sí' if on else '[red]no[/red]'}")
+            if status.get("last_error"):
+                console.print(f"[red]{escape(str(status['last_error']))}[/red]")
+    if not status.get("protecting"):
+        raise typer.Exit(EXIT_THREATS)
+
+
+@service_app.command("run")
+def service_run(
+    data_dir: Annotated[
+        Path | None,
+        typer.Option("--data-dir", help="Datos del servicio (por defecto data/service)."),
+    ] = None,
+    pipe_name: Annotated[str, typer.Option("--pipe", help="Nombre de la tubería.")] = PIPE_NAME,
+    system_mode: Annotated[
+        bool,
+        typer.Option(
+            "--system-mode/--user-mode",
+            help="Salvaguardas y autoprotección de SYSTEM (solo como servicio de verdad).",
+        ),
+    ] = False,
+) -> None:
+    """Ejecuta el servicio en esta consola, sin instalarlo (para probar). Ctrl+C para salir."""
+    root = data_dir or DESKTOP_DIR / "data" / "service"
+    pipe_name = normalize_pipe_name(pipe_name)
+    stop = threading.Event()
+    console.print(f"Servicio de prueba en {escape(pipe_name)} (datos: {escape(str(root))})")
+    console.print("Ctrl+C para detenerlo.")
+    worker = threading.Thread(
+        target=winservice.run_protection,
+        args=(stop,),
+        kwargs={"data_dir": root, "pipe_name": pipe_name, "system_mode": system_mode},
+        daemon=True,
+    )
+    worker.start()
+    try:
+        while worker.is_alive():
+            worker.join(0.5)
+    except KeyboardInterrupt:
+        stop.set()
+        worker.join(30)
+
+
+@service_app.command("pause")
+def service_pause(report: ReportOpt = None, pipe_name: PipeOpt = None) -> None:
+    """Pausa la protección en tiempo real (requiere administrador)."""
+
+    def run() -> str:
+        _service_client(pipe_name).pause()
+        return "Protección en pausa. Reactívala con 'service resume'."
+
+    _service_do(report, run)
+
+
+@service_app.command("resume")
+def service_resume(report: ReportOpt = None, pipe_name: PipeOpt = None) -> None:
+    """Reanuda la protección en tiempo real."""
+
+    def run() -> str:
+        result = _service_client(pipe_name).resume()
+        if result.get("error"):
+            raise ServiceError(str(result["error"]))
+        return "Protección activa."
+
+    _service_do(report, run)
+
+
+@service_app.command("config")
+def service_config(
+    set_file: Annotated[
+        Path | None,
+        typer.Option("--set", exists=True, dir_okay=False, help="JSON con los cambios."),
+    ] = None,
+    report: ReportOpt = None,
+    pipe_name: PipeOpt = None,
+) -> None:
+    """Muestra o cambia la configuración de la protección (reducirla pide administrador)."""
+    client = _service_client(pipe_name)
+    if set_file is None:
+        try:
+            config = client.get_config()
+        except ServiceError as exc:
+            err_console.print(f"[red]Error:[/red] {escape(str(exc))}")
+            raise typer.Exit(EXIT_ERROR) from exc
+        console.print_json(json.dumps(config, ensure_ascii=False))
+        return
+    source = set_file
+
+    def run() -> str:
+        try:
+            data = json.loads(source.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ServiceError(f"No se pudo leer {source}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ServiceError("El archivo debe contener un objeto JSON")
+        return "Configuración guardada." if client.set_config(data) else "Sin cambios."
+
+    _service_do(report, run)
+
+
+@service_app.command("resolve")
+def service_resolve(
+    incident: Annotated[str, typer.Argument(help="Incidente de ransomware.")],
+    resume: Annotated[
+        bool, typer.Option("--resume", help="Reanudar en vez de terminar (administrador).")
+    ] = False,
+    report: ReportOpt = None,
+    pipe_name: PipeOpt = None,
+) -> None:
+    """Decide sobre un proceso congelado por el anti-ransomware del servicio."""
+    _service_do(report, lambda: _service_client(pipe_name).resolve(incident, terminate=not resume))
+
+
+@service_quarantine_app.command("list")
+def service_quarantine_list(pipe_name: PipeOpt = None) -> None:
+    """Archivos aislados por el servicio."""
+    try:
+        entries = _service_client(pipe_name).quarantine_list()
+    except ServiceError as exc:
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        raise typer.Exit(EXIT_ERROR) from exc
+    if not entries:
+        console.print("La cuarentena del servicio está vacía.")
+        return
+    table = Table()
+    for column in ("Id", "Amenaza", "Ruta original", "Fecha"):
+        table.add_column(column)
+    for e in entries:
+        table.add_row(
+            e.id, escape(e.threat_name), escape(e.original_path), str(e.quarantined_at)[:16]
+        )
+    console.print(table)
+
+
+@service_quarantine_app.command("restore")
+def service_quarantine_restore(
+    entry_id: Annotated[str, typer.Argument(help="Id de la entrada.")],
+    to: Annotated[str | None, typer.Option("--to", help="Restaurar en otra carpeta.")] = None,
+    report: ReportOpt = None,
+    pipe_name: PipeOpt = None,
+) -> None:
+    """Restaura un archivo de la cuarentena del servicio (requiere administrador)."""
+    _service_do(
+        report,
+        lambda: "Restaurado en " + _service_client(pipe_name).quarantine_restore(entry_id, to),
+    )
+
+
+@service_quarantine_app.command("delete")
+def service_quarantine_delete(
+    entry_id: Annotated[str, typer.Argument(help="Id de la entrada.")],
+    report: ReportOpt = None,
+    pipe_name: PipeOpt = None,
+) -> None:
+    """Borra para siempre un archivo de la cuarentena del servicio."""
+
+    def run() -> str:
+        entry = _service_client(pipe_name).quarantine_delete(entry_id)
+        return f"Eliminado: {entry.original_path}"
+
+    _service_do(report, run)
+
+
+@service_app.command("update")
+def service_update(pipe_name: PipeOpt = None) -> None:
+    """Pide al servicio que busque firmas nuevas ahora."""
+
+    def run() -> str:
+        _service_client(pipe_name).update()
+        return "El servicio está buscando firmas nuevas."
+
+    _service_do(None, run)
 
 
 @release_app.command("sign")

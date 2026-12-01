@@ -6,16 +6,21 @@ https://github.com/luischs23/mikael-antivirus
 
 CAMBIOS QUE HACE EN EL SISTEMA
 ------------------------------
-- Se instala solo para tu usuario, en %LOCALAPPDATA%\Programs\Mikael Antivirus.
-  Sus datos (historial, cuarentena, configuración) se guardan en
+- Se instala para todo el equipo en C:\Program Files\Mikael Antivirus, por eso pide
+  permiso de administrador.
+- Instala el SERVICIO DE WINDOWS "Mikael Antivirus - Protección": vigila archivos,
+  procesos y ransomware de todos los usuarios aunque la ventana esté cerrada. Arranca
+  con Windows, se reinicia solo si falla y solo un administrador puede detenerlo
+  (autoprotección). Sus datos se guardan en C:\ProgramData\MikaelAntivirus.
+- Los datos de la app (historial de tus escaneos, configuración) se guardan en
   %LOCALAPPDATA%\MikaelAntivirus.
-- Inicio con Windows (opcional, lo eliges en el paso siguiente).
+- Inicio con Windows de la ventana (opcional, lo eliges en el paso siguiente).
 - Protección de scripts AMSI (opcional): copia una DLL a Archivos de programa y la
-  registra en Windows. Pide permiso de administrador.
+  registra en Windows.
 - Registra un "puente" para la extensión de Chrome y Edge (solo para tu usuario).
 - Anti-ransomware: crea algunos archivos señuelo ocultos en Documentos, Escritorio e
-  Imágenes. Si un programa los modifica, Mikael lo detiene. Puedes desactivarlo en
-  Configuración; se borran al desinstalar.
+  Imágenes de cada usuario. Si un programa los modifica, Mikael lo detiene. Puedes
+  desactivarlo en Configuración; se borran al desinstalar.
 - La desinstalación (Configuración de Windows > Aplicaciones) quita todo lo anterior
   y te pregunta si también quieres borrar tus datos.
 

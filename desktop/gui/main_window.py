@@ -42,11 +42,13 @@ from gui.views.tools_view import ToolsView
 from gui.widgets import common
 from gui.workers.realtime_service import RealtimeService
 from gui.workers.scan_worker import ScanController, ScanOutcome
+from gui.workers.service_backend import ServiceProtection
 from gui.workers.task_runner import TaskRunner
 from network.devices import Device
 from network.inspector import DeviceCheck, NetworkReport
 from protection.handler import ThreatAction, ThreatEvent, ThreatSource
 from protection.ransomware import GuardError
+from service.protocol import ServiceError
 from tools.quiet_mode import QuietQueue, user_is_busy
 from updater.app_updater import AppUpdateStatus, RemoteRelease, launch_installer
 from updater.signature_updater import UpdateError, UpdateResult
@@ -80,7 +82,13 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(900, 600)
 
         self.scan_controller = ScanController(self)
-        self.realtime = RealtimeService(services, self)
+        # Con el servicio de Windows instalado, la protección la hace él (SYSTEM) y la
+        # ventana es su panel de control; si no, la protección vive en la app.
+        self.realtime: RealtimeService | ServiceProtection = (
+            ServiceProtection(services, self)
+            if services.service_mode
+            else RealtimeService(services, self)
+        )
         self.update_runner = TaskRunner(self)
         self.telemetry_runner = TaskRunner(self)
         self.app_check_runner = TaskRunner(self)
@@ -224,6 +232,8 @@ class MainWindow(QMainWindow):
         self.realtime.error.connect(
             lambda msg: common.show_error(self, "Protección en tiempo real", msg)
         )
+        if isinstance(self.realtime, ServiceProtection):
+            self.realtime.tampered.connect(self._on_tampered)
 
     # ------------------------------------------------------------------ navegación
 
@@ -350,9 +360,38 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if isinstance(app, QApplication):
             apply_theme(app, prefs.theme)
+        if self.services.service_mode:
+            self._push_service_config(prefs)
         self.realtime.restart()  # aplica umbral, exclusiones, procesos...
         if self._background_started:
             self.update_device_watch()  # encender o apagar la vigilancia de la red
+
+    def _push_service_config(self, prefs: Preferences) -> None:
+        """La configuración de la protección la guarda el servicio. Si se reduce, Windows
+        pide permiso de administrador; si no se da, se vuelve a lo que tiene el servicio."""
+        try:
+            message = self.services.push_protection_config(prefs)
+        except ServiceError as exc:
+            self.services.sync_protection_config()
+            self.settings_view.load(self.services.preferences)
+            common.show_error(
+                self,
+                "Configuración de la protección",
+                f"No se aplicaron los cambios de protección: {exc}",
+            )
+            return
+        if message:
+            logger.info("Configuración del servicio (como administrador): %s", message)
+
+    @Slot(str)
+    def _on_tampered(self, message: str) -> None:
+        """El servicio dejó de responder: alguien lo detuvo o se cayó."""
+        self.notify(
+            "La protección se ha detenido",
+            "El servicio de Mikael no responde. Se está intentando reiniciar; si un "
+            f"programa lo ha detenido sin tu permiso, analiza el equipo. ({message})",
+            critical=True,
+        )
 
     def notify(self, title: str, message: str, critical: bool = False) -> None:
         if not critical and self.services.preferences.quiet_mode and self.is_busy():
@@ -592,6 +631,6 @@ class MainWindow(QMainWindow):
         self.tools_view.shutdown()
         self.scan_controller.cancel()
         self.scan_controller.wait()
-        self.realtime.stop()
+        self.realtime.shutdown()  # con servicio, la protección SIGUE (solo se cierra la app)
         if self.tray is not None:
             self.tray.hide()

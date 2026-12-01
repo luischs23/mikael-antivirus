@@ -34,6 +34,7 @@ from gui.theme import apply_theme
 from gui.tray import TrayIcon
 from gui.views.dashboard_view import DashboardView
 from gui.views.history_view import HistoryView
+from gui.views.network_view import NetworkView
 from gui.views.quarantine_view import QuarantineView
 from gui.views.scan_view import ScanView
 from gui.views.settings_view import SettingsView
@@ -41,6 +42,7 @@ from gui.widgets import common
 from gui.workers.realtime_service import RealtimeService
 from gui.workers.scan_worker import ScanController, ScanOutcome
 from gui.workers.task_runner import TaskRunner
+from network.inspector import NetworkReport
 from protection.handler import ThreatAction, ThreatEvent, ThreatSource
 from protection.ransomware import GuardError
 from updater.app_updater import AppUpdateStatus, RemoteRelease, launch_installer
@@ -54,6 +56,7 @@ PAGES = (
     ("scan", "Escaneo"),
     ("quarantine", "Cuarentena"),
     ("history", "Historial"),
+    ("network", "Red"),
     ("settings", "Configuración"),
 )
 
@@ -88,11 +91,14 @@ class MainWindow(QMainWindow):
         self.quarantine_view = QuarantineView(services)
         self.history_view = HistoryView(services)
         self.settings_view = SettingsView(services)
+        self.network_view = NetworkView(services)
+        self.network_runner = TaskRunner(self)
         self._pages: dict[str, QWidget] = {
             "dashboard": self.dashboard,
             "scan": self.scan_view,
             "quarantine": self.quarantine_view,
             "history": self.history_view,
+            "network": self.network_view,
             "settings": self.settings_view,
         }
 
@@ -179,6 +185,9 @@ class MainWindow(QMainWindow):
         self.update_runner.finished.connect(self._on_update_finished)
         self.update_runner.failed.connect(self._on_update_failed)
         self.settings_view.app_update_requested.connect(self.install_app_update)
+        self.network_view.scan_requested.connect(self.scan_network)
+        self.network_runner.finished.connect(self._on_network_scanned)
+        self.network_runner.failed.connect(self.network_view.show_error)
         self.app_check_runner.finished.connect(self._on_app_check_finished)
         self.app_check_runner.failed.connect(
             lambda msg: logger.info("No se pudo buscar una versión nueva del programa: %s", msg)
@@ -389,6 +398,23 @@ class MainWindow(QMainWindow):
         self.check_app_update()  # y, de paso, si hay versión nueva del programa
         return started
 
+    # ------------------------------------------------------------------ red
+
+    @Slot()
+    def scan_network(self) -> bool:
+        started = self.network_runner.start(self.services.run_network_scan)
+        if started:
+            self.network_view.set_scanning(True)
+        return started
+
+    @Slot(object)
+    def _on_network_scanned(self, report: NetworkReport) -> None:
+        self.network_view.show_report(report)
+        new = report.new_devices
+        if new:
+            names = ", ".join(f"{d.label} ({d.ip})" for d in new[:3])
+            self.notify("Dispositivo nuevo en tu red", names, critical=True)
+
     # ------------------------------------------------------------------ versión nueva del programa
 
     @Slot()
@@ -482,6 +508,7 @@ class MainWindow(QMainWindow):
         self.telemetry_runner.wait()
         self.app_check_runner.wait()
         self.app_download_runner.wait()
+        self.network_runner.wait()
         self.scan_controller.cancel()
         self.scan_controller.wait()
         self.realtime.stop()

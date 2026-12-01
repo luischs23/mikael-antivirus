@@ -71,6 +71,20 @@ CREATE TABLE IF NOT EXISTS signature_package (
     previous_sha256  TEXT
 );
 
+-- Dispositivos vistos en cada red (v5, inspector de red). network = MAC del router
+-- (identifica la red aunque cambie su nombre). name = nombre que le pone el usuario.
+-- Fechas en ISO 8601 (UTC).
+CREATE TABLE IF NOT EXISTS network_devices (
+    network    TEXT NOT NULL,
+    mac        TEXT NOT NULL,
+    ip         TEXT NOT NULL,
+    hostname   TEXT NOT NULL DEFAULT '',
+    name       TEXT NOT NULL DEFAULT '',
+    first_seen TEXT NOT NULL,
+    last_seen  TEXT NOT NULL,
+    PRIMARY KEY (network, mac)
+);
+
 -- Firma incorporada: archivo de prueba estándar EICAR (inofensivo).
 -- Permite comprobar que el motor funciona sin descargar nada.
 INSERT OR IGNORE INTO signatures (sha256, name, source)

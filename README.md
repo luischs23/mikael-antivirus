@@ -32,6 +32,10 @@ con panel de administración (Next.js + Firebase). Monorepo.
 > `self-update` / `release sign`), compilación en GitHub Actions preparada para la firma
 > de código gratuita de SignPath, y política de privacidad en la web y en el instalador.
 >
+> **Fase 17:** **inspector de red defensivo**: seguridad del Wi-Fi, DNS cambiados,
+> dispositivos nuevos en la red, servicios peligrosos abiertos en el equipo y puertos
+> abiertos por UPnP en el router, sin escanear ni atacar a otros equipos (`network scan`).
+>
 > Compilar el instalador: [desktop/build/README.md](desktop/build/README.md).
 > Instrucciones de la web: [web/README.md](web/README.md).
 >
@@ -428,6 +432,24 @@ python main.py email scan --thunderbird            # todos los perfiles de Thund
 
 No se toca la conexión con el servidor de correo (eso exigiría descifrar el TLS); Outlook
 y Gmail web quedan cubiertos por la protección del navegador al abrir los enlaces.
+
+### Inspector de red (defensivo)
+
+Pantalla **Red** de la app, o `python main.py network scan` (`--json`, `--no-upnp`).
+Revisa tu equipo y tu red **sin atacar a nadie**: nunca escanea puertos de otros equipos
+ni prueba contraseñas.
+
+| Revisión | Cómo | Avisa de |
+|---|---|---|
+| Wi-Fi | `netsh wlan show interfaces` | Red abierta o WEP (peligro), WPA/TKIP (revisar) |
+| DNS | Registro de Windows (`NameServer` / `DhcpNameServer`) | DNS cambiados **a mano** a un servidor desconocido (lo que hace el malware DNSChanger). Un filtro local como Cloudflare WARP se informa, no se alarma |
+| Dispositivos | Tabla ARP del propio PC (pasiva) | Dispositivos **nuevos** en la red. La primera vez se guardan como punto de partida (`network_devices`, una lista por router) |
+| Puertos | `psutil`, solo este equipo | Escritorio remoto, VNC, Telnet, FTP, WinRM o bases de datos abiertos a la red |
+| UPnP | Consulta estándar al propio router (SSDP + `GetGenericPortMappingEntry`) | Puertos abiertos hacia internet y para qué equipo. Solo se habla con la puerta de enlace |
+
+Ponle nombre a tus dispositivos desde la pantalla o con
+`python main.py network rename <MAC> "Móvil de Ana"`. `network devices` lista todos.
+`network scan` devuelve el código 1 si hay algo que revisar.
 
 ### Actualización de firmas (Firebase)
 

@@ -22,6 +22,8 @@ from database.preferences import Preferences, PreferencesStore
 from engine.history import History
 from engine.quarantine import QuarantineManager
 from engine.signatures import SignatureStore
+from network.devices import DeviceStore
+from network.inspector import NetworkInspector, NetworkReport
 from updater.app_updater import AppUpdateStatus, RemoteRelease, is_installed_build
 from updater.signature_updater import UpdateResult
 from updater.telemetry import TelemetryReport, new_install_id, os_description
@@ -112,6 +114,19 @@ class AppServices:
             return factory.build_signature_updater(self.base_settings, conn).update(force)
         finally:
             conn.close()
+
+    # ---------------------------------------------------------------- red
+
+    def run_network_scan(self) -> NetworkReport:
+        """Inspector de red (hilo de trabajo: usa su propia conexión a la base)."""
+        conn = connect(self.base_settings.db_path, attach_package=False)
+        try:
+            return NetworkInspector(conn).scan()
+        finally:
+            conn.close()
+
+    def rename_network_device(self, mac: str, name: str, network: str | None = None) -> int:
+        return DeviceStore(self.conn).rename(mac, name, network)
 
     # ---------------------------------------------------------------- telemetría
 

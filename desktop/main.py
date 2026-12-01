@@ -65,6 +65,9 @@ from engine.scan_targets import (
 )
 from engine.scanner import Scanner, ScanPhase, ScanProgress, ScanReport
 from engine.signatures import InvalidSignatureError, Signature, SignatureStore
+from network.devices import DeviceStore
+from network.inspector import NetworkInspector
+from network.models import SEVERITY_LABELS, Severity
 from protection import amsi_registration, browser_hosts
 from protection.amsi_protocol import AmsiAction, AmsiRequest, ProtocolError
 from protection.amsi_server import AmsiServerError
@@ -157,6 +160,11 @@ web_app = typer.Typer(
 app.add_typer(web_app, name="web")
 email_app = typer.Typer(help="Analizar correos (.eml) y buzones de Thunderbird.")
 app.add_typer(email_app, name="email")
+network_app = typer.Typer(
+    help="Inspector de red defensivo: Wi-Fi, DNS, dispositivos, puertos y UPnP.",
+    no_args_is_help=True,
+)
+app.add_typer(network_app, name="network")
 release_app = typer.Typer(
     help="Publicar versiones del programa (para el administrador).", no_args_is_help=True
 )
@@ -1203,6 +1211,107 @@ def self_update(
     except UpdateError as exc:
         err_console.print(f"[red]Error ({exc.kind.value}):[/red] {exc}")
         raise typer.Exit(EXIT_ERROR) from exc
+
+
+# --------------------------------------------------------------------------- red
+
+_SEVERITY_STYLES = {
+    Severity.OK: "green",
+    Severity.INFO: "cyan",
+    Severity.WARNING: "yellow",
+    Severity.DANGER: "bold red",
+}
+
+
+@network_app.command("scan")
+def network_scan(
+    ctx: typer.Context,
+    as_json: Annotated[bool, typer.Option("--json", help="Salida en JSON.")] = False,
+    no_upnp: Annotated[
+        bool, typer.Option("--no-upnp", help="No consultar al router por UPnP.")
+    ] = False,
+) -> None:
+    """Revisa tu red sin atacar a nadie. Código de salida 1 si hay algo que revisar."""
+    conn = _ctx(ctx).open_db(attach_package=False)
+    try:
+        report = NetworkInspector(conn, check_router_upnp=not no_upnp).scan()
+    finally:
+        conn.close()
+    if as_json:
+        data = {
+            "summary": report.summary,
+            "worst": SEVERITY_LABELS[report.worst],
+            "findings": [
+                {
+                    "area": f.area,
+                    "severity": SEVERITY_LABELS[f.severity],
+                    "title": f.title,
+                    "detail": f.detail,
+                    "advice": f.advice,
+                }
+                for f in report.findings
+            ],
+            "devices": [
+                {"name": d.label, "ip": d.ip, "mac": d.mac, "new": d.is_new} for d in report.devices
+            ],
+        }
+        console.print_json(json.dumps(data, ensure_ascii=False))
+    else:
+        console.print(f"[bold]{escape(report.summary)}[/bold]\n")
+        for f in report.findings:
+            style = _SEVERITY_STYLES[f.severity]
+            console.print(f"[{style}][{SEVERITY_LABELS[f.severity]}][/{style}] {escape(f.title)}")
+            if f.detail:
+                console.print(f"    {escape(f.detail)}")
+            if f.advice and f.severity >= Severity.INFO:
+                console.print(f"    [dim]Qué hacer: {escape(f.advice)}[/dim]")
+        if report.devices:
+            table = Table(title="Dispositivos en esta red")
+            for column in ("Nombre", "Estado", "IP", "MAC"):
+                table.add_column(column)
+            for d in report.devices:
+                state = "NUEVO" if d.is_new else ("Router" if d.is_gateway else "conocido")
+                table.add_row(escape(d.label), state, d.ip, d.mac)
+            console.print(table)
+    if report.worst >= Severity.WARNING:
+        raise typer.Exit(EXIT_THREATS)
+
+
+@network_app.command("devices")
+def network_devices(ctx: typer.Context) -> None:
+    """Lista los dispositivos guardados de todas las redes analizadas."""
+    conn = _ctx(ctx).open_db(attach_package=False)
+    try:
+        devices = DeviceStore(conn).all_devices()
+    finally:
+        conn.close()
+    if not devices:
+        console.print("Aún no hay dispositivos guardados: ejecuta 'network scan'.")
+        return
+    table = Table()
+    for column in ("Nombre", "IP", "MAC", "Primera vez", "Última vez"):
+        table.add_column(column)
+    for d in devices:
+        table.add_row(escape(d.label), d.ip, d.mac, d.first_seen[:16], d.last_seen[:16])
+    console.print(table)
+
+
+@network_app.command("rename")
+def network_rename(
+    ctx: typer.Context,
+    mac: Annotated[str, typer.Argument(help="MAC del dispositivo (aa:bb:cc:dd:ee:ff).")],
+    name: Annotated[str, typer.Argument(help="Nombre que quieres ver (p. ej. 'Móvil de Ana').")],
+) -> None:
+    """Pone nombre a un dispositivo para reconocerlo en los análisis."""
+    conn = _ctx(ctx).open_db(attach_package=False)
+    try:
+        changed = DeviceStore(conn).rename(mac, name)
+    finally:
+        conn.close()
+    if not changed:
+        err_console.print(f"[red]Error:[/red] no hay ningún dispositivo guardado con MAC {mac}.")
+        raise typer.Exit(EXIT_ERROR)
+    console.print(f"[green]✔[/green] Nombre guardado: {escape(name.strip())}")
 
 
 @release_app.command("sign")

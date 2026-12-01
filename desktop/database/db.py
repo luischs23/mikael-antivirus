@@ -21,7 +21,8 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 4  # v2 quarantine · v3 historial/preferencias · v4 signature_package
+# v2 quarantine · v3 historial/preferencias · v4 signature_package · v5 network_devices
+SCHEMA_VERSION = 5
 MEMORY_DB = ":memory:"
 PACKAGE_SCHEMA = "pkg"
 PACKAGES_DIRNAME = "signatures"

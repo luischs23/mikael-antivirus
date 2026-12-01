@@ -13,6 +13,9 @@ web (sección Privacidad) y en el instalador, antes de instalar.
 - Las direcciones web que visitas. La extensión de Chrome y Edge compara cada sitio con
   una lista que está **en tu equipo** y habla solo con la app instalada.
 - El contenido de tus correos.
+- Nada del **inspector de red**: solo lee la configuración de tu equipo y pregunta a tu
+  propio router (dentro de tu red local) qué puertos tiene abiertos. La lista de
+  dispositivos de tu red se guarda solo en tu equipo.
 
 ## Aplicación de escritorio
 

@@ -64,6 +64,11 @@ export default function PrivacyPage() {
               lista que está en tu equipo y solo habla con la app instalada.
             </li>
             <li>El contenido de tus correos.</li>
+            <li>
+              Nada del inspector de red: solo lee la configuración de tu equipo y pregunta a tu
+              propio router, dentro de tu red, qué puertos tiene abiertos. La lista de
+              dispositivos se guarda solo en tu equipo.
+            </li>
           </ul>
         </section>
 

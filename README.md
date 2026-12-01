@@ -447,6 +447,11 @@ ni prueba contraseñas.
 | Puertos | `psutil`, solo este equipo | Escritorio remoto, VNC, Telnet, FTP, WinRM o bases de datos abiertos a la red |
 | UPnP | Consulta estándar al propio router (SSDP + `GetGenericPortMappingEntry`) | Puertos abiertos hacia internet y para qué equipo. Solo se habla con la puerta de enlace |
 
+**Vigilancia automática:** con la app abierta (o en la bandeja), cada 5 minutos se relee la
+tabla ARP (unos 300 ms, sin escanear a nadie). Si se conecta un dispositivo nuevo a una red
+ya conocida, aparece una notificación, una sola vez por dispositivo. Se desactiva en
+Configuración → Protección → «Avisarme si se conecta un dispositivo nuevo a mi red».
+
 Ponle nombre a tus dispositivos desde la pantalla o con
 `python main.py network rename <MAC> "Móvil de Ana"`. `network devices` lista todos.
 `network scan` devuelve el código 1 si hay algo que revisar.

@@ -100,6 +100,12 @@ class SettingsView(QWidget):
             "Si un programa empieza a cifrar, se congela y te pregunta qué hacer."
         )
         form.addRow(self.ransomware_check)
+        self.network_watch_check = QCheckBox("Avisarme si se conecta un dispositivo nuevo a mi red")
+        self.network_watch_check.setToolTip(
+            "Cada 5 minutos revisa, sin escanear a nadie, qué equipos conoce tu PC en la red. "
+            "Avisa una sola vez por dispositivo."
+        )
+        form.addRow(self.network_watch_check)
         form.addRow(self.auto_quarantine_check)
         layout.addWidget(protection)
 
@@ -225,6 +231,7 @@ class SettingsView(QWidget):
         self.processes_check.setChecked(prefs.watch_processes)
         self.scripts_check.setChecked(prefs.scan_scripts)
         self.ransomware_check.setChecked(prefs.ransomware_protection)
+        self.network_watch_check.setChecked(prefs.watch_network_devices)
         self.auto_quarantine_check.setChecked(prefs.auto_quarantine)
         self.heuristics_check.setChecked(prefs.heuristics_enabled)
         self.threshold_spin.setValue(prefs.heuristics_threshold)
@@ -299,6 +306,7 @@ class SettingsView(QWidget):
             watch_processes=self.processes_check.isChecked(),
             scan_scripts=self.scripts_check.isChecked(),
             ransomware_protection=self.ransomware_check.isChecked(),
+            watch_network_devices=self.network_watch_check.isChecked(),
             auto_quarantine=self.auto_quarantine_check.isChecked(),
             notifications=self.notifications_check.isChecked(),
             minimize_to_tray=self.tray_check.isChecked(),

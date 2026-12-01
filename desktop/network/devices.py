@@ -192,6 +192,13 @@ class DeviceStore:
         devices.sort(key=lambda d: (not d.is_gateway, not d.is_new, ipaddress.ip_address(d.ip)))
         return devices, first_time
 
+    def hostnames(self, network: str) -> dict[str, str]:
+        """{MAC: nombre de equipo} de los ya guardados ("" si no se supo su nombre)."""
+        rows = self._conn.execute(
+            "SELECT mac, hostname FROM network_devices WHERE network = ?", (network,)
+        ).fetchall()
+        return {str(r[0]): str(r[1]) for r in rows}
+
     def all_devices(self, network: str | None = None) -> list[Device]:
         query = "SELECT mac, ip, hostname, name, first_seen, last_seen FROM network_devices"
         params: tuple[str, ...] = ()

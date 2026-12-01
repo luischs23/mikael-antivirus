@@ -42,7 +42,8 @@ from gui.widgets import common
 from gui.workers.realtime_service import RealtimeService
 from gui.workers.scan_worker import ScanController, ScanOutcome
 from gui.workers.task_runner import TaskRunner
-from network.inspector import NetworkReport
+from network.devices import Device
+from network.inspector import DeviceCheck, NetworkReport
 from protection.handler import ThreatAction, ThreatEvent, ThreatSource
 from protection.ransomware import GuardError
 from updater.app_updater import AppUpdateStatus, RemoteRelease, launch_installer
@@ -50,6 +51,8 @@ from updater.signature_updater import UpdateError, UpdateResult
 from updater.telemetry import send_report
 
 logger = logging.getLogger(__name__)
+
+DEVICE_WATCH_INTERVAL_MS = 5 * 60 * 1000  # leer la tabla ARP tarda milisegundos
 
 PAGES = (
     ("dashboard", "Panel"),
@@ -93,6 +96,11 @@ class MainWindow(QMainWindow):
         self.settings_view = SettingsView(services)
         self.network_view = NetworkView(services)
         self.network_runner = TaskRunner(self)
+        # Vigilancia de dispositivos nuevos en la red (cada pocos minutos, muy ligera).
+        self.device_watch_runner = TaskRunner(self)
+        self.device_watch_timer = QTimer(self)
+        self.device_watch_timer.timeout.connect(self.watch_network_devices)
+        self._background_started = False  # lo pone a True start_background_tasks()
         self._pages: dict[str, QWidget] = {
             "dashboard": self.dashboard,
             "scan": self.scan_view,
@@ -188,6 +196,10 @@ class MainWindow(QMainWindow):
         self.network_view.scan_requested.connect(self.scan_network)
         self.network_runner.finished.connect(self._on_network_scanned)
         self.network_runner.failed.connect(self.network_view.show_error)
+        self.device_watch_runner.finished.connect(self._on_devices_checked)
+        self.device_watch_runner.failed.connect(
+            lambda msg: logger.info("No se pudo revisar los dispositivos de la red: %s", msg)
+        )
         self.app_check_runner.finished.connect(self._on_app_check_finished)
         self.app_check_runner.failed.connect(
             lambda msg: logger.info("No se pudo buscar una versión nueva del programa: %s", msg)
@@ -327,6 +339,8 @@ class MainWindow(QMainWindow):
         if isinstance(app, QApplication):
             apply_theme(app, prefs.theme)
         self.realtime.restart()  # aplica umbral, exclusiones, procesos...
+        if self._background_started:
+            self.update_device_watch()  # encender o apagar la vigilancia de la red
 
     def notify(self, title: str, message: str, critical: bool = False) -> None:
         if self.tray is not None and self.services.preferences.notifications:
@@ -380,6 +394,9 @@ class MainWindow(QMainWindow):
             self.update_timer.start(int(hours * 3600 * 1000))
             QTimer.singleShot(first_check_delay_ms, lambda: self.check_for_updates(manual=False))
         QTimer.singleShot(first_check_delay_ms, self.maybe_send_telemetry)
+        self._background_started = True
+        self.update_device_watch()
+        QTimer.singleShot(first_check_delay_ms, self.watch_network_devices)
 
     @Slot()
     def check_for_updates(self, manual: bool = False) -> bool:
@@ -410,10 +427,38 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def _on_network_scanned(self, report: NetworkReport) -> None:
         self.network_view.show_report(report)
-        new = report.new_devices
-        if new:
-            names = ", ".join(f"{d.label} ({d.ip})" for d in new[:3])
-            self.notify("Dispositivo nuevo en tu red", names, critical=True)
+        self._notify_new_devices(report.new_devices)
+
+    def _notify_new_devices(self, new: list[Device]) -> None:
+        if not new:
+            return
+        names = ", ".join(f"{d.label} ({d.ip})" for d in new[:3])
+        more = f" y {len(new) - 3} más" if len(new) > 3 else ""
+        self.notify(
+            "Dispositivo nuevo en tu red",
+            f"{names}{more}. Si no lo reconoces, revísalo en la pantalla Red.",
+            critical=True,
+        )
+
+    def update_device_watch(self) -> None:
+        """Enciende o apaga la vigilancia según la preferencia del usuario."""
+        if self.services.preferences.watch_network_devices:
+            if not self.device_watch_timer.isActive():
+                self.device_watch_timer.start(DEVICE_WATCH_INTERVAL_MS)
+        else:
+            self.device_watch_timer.stop()
+
+    @Slot()
+    def watch_network_devices(self) -> bool:
+        if not self.services.preferences.watch_network_devices:
+            return False
+        if self.network_runner.is_running:  # ya hay un análisis completo en marcha
+            return False
+        return self.device_watch_runner.start(self.services.run_device_watch)
+
+    @Slot(object)
+    def _on_devices_checked(self, check: DeviceCheck) -> None:
+        self._notify_new_devices(check.new_devices)
 
     # ------------------------------------------------------------------ versión nueva del programa
 
@@ -509,6 +554,8 @@ class MainWindow(QMainWindow):
         self.app_check_runner.wait()
         self.app_download_runner.wait()
         self.network_runner.wait()
+        self.device_watch_timer.stop()
+        self.device_watch_runner.wait()
         self.scan_controller.cancel()
         self.scan_controller.wait()
         self.realtime.stop()

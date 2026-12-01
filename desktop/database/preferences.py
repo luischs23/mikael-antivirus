@@ -30,6 +30,8 @@ class Preferences:
     scan_scripts: bool = True  # AMSI: PowerShell, macros...
     ransomware_protection: bool = True
     auto_quarantine: bool = True
+    # Avisar si se conecta un dispositivo nuevo a la red (lectura pasiva de la tabla ARP).
+    watch_network_devices: bool = True
     notifications: bool = True
     minimize_to_tray: bool = True
     heuristics_enabled: bool = True

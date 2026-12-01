@@ -23,7 +23,7 @@ from engine.history import History
 from engine.quarantine import QuarantineManager
 from engine.signatures import SignatureStore
 from network.devices import DeviceStore
-from network.inspector import NetworkInspector, NetworkReport
+from network.inspector import DeviceCheck, NetworkInspector, NetworkReport
 from updater.app_updater import AppUpdateStatus, RemoteRelease, is_installed_build
 from updater.signature_updater import UpdateResult
 from updater.telemetry import TelemetryReport, new_install_id, os_description
@@ -122,6 +122,14 @@ class AppServices:
         conn = connect(self.base_settings.db_path, attach_package=False)
         try:
             return NetworkInspector(conn).scan()
+        finally:
+            conn.close()
+
+    def run_device_watch(self) -> DeviceCheck:
+        """Vigilancia periódica de dispositivos nuevos (hilo de trabajo, conexión propia)."""
+        conn = connect(self.base_settings.db_path, attach_package=False)
+        try:
+            return NetworkInspector(conn).check_devices()
         finally:
             conn.close()
 

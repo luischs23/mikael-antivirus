@@ -77,6 +77,19 @@ class NetworkReport:
         return f"Encontré {len(problems)} cosa(s) que conviene revisar."
 
 
+@dataclass(frozen=True, slots=True)
+class DeviceCheck:
+    """Resultado de la vigilancia periódica de dispositivos."""
+
+    devices: tuple[Device, ...]
+    first_time: bool
+    network_id: str
+
+    @property
+    def new_devices(self) -> list[Device]:
+        return [d for d in self.devices if d.is_new]
+
+
 def netmask_of(ip: str) -> str | None:
     for addrs in psutil.net_if_addrs().values():
         for a in addrs:
@@ -158,7 +171,12 @@ class NetworkInspector:
             network_id=network_id,
         )
 
-    def _devices(self, iface: InterfaceConfig, gateway: str) -> tuple[list[Device], bool, str]:
+    def _devices(
+        self, iface: InterfaceConfig, gateway: str, light: bool = False
+    ) -> tuple[list[Device], bool, str]:
+        """``light``: vigilancia periódica, solo se pregunta el nombre de los equipos
+        NUEVOS (un router que no responde al DNS inverso haría esperar segundos cada vez).
+        En el análisis completo se reintentan también los que aún no tienen nombre."""
         own = iface.addresses[0]
         mask = self._netmask(own) or "255.255.255.0"
         try:
@@ -172,9 +190,24 @@ class NetworkInspector:
         entries = real_devices(tables.get(own, []), network)
         gateway_mac = next((e.mac for e in entries if e.ip == gateway), "")
         network_id = gateway_mac or f"router-{gateway}"
-        hostnames = self._resolver([e.ip for e in entries])
+        known = self._store.hostnames(network_id)
+        ask = [e.ip for e in entries if e.mac not in known or (not light and not known[e.mac])]
+        hostnames = self._resolver(ask) if ask else {}
         devices, first_time = self._store.record(network_id, entries, hostnames, gateway)
         return devices, first_time, network_id
+
+    def check_devices(self) -> DeviceCheck:
+        """Revisión LIGERA para la vigilancia periódica: solo la tabla ARP (milisegundos).
+
+        Cada dispositivo nuevo se avisa una sola vez: queda guardado al detectarlo.
+        """
+        interfaces = read_interfaces(self._registry, self._local)
+        iface = interfaces[0] if interfaces else None
+        gateway = ipv4_gateway(iface)
+        if iface is None or not gateway:
+            return DeviceCheck((), first_time=False, network_id="")
+        devices, first_time, network_id = self._devices(iface, gateway, light=True)
+        return DeviceCheck(tuple(devices), first_time, network_id)
 
 
 def ipv4_gateway(iface: InterfaceConfig | None) -> str:

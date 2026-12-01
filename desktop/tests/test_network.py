@@ -407,3 +407,46 @@ def test_cli_network_scan_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert "Impresora" in runner.invoke(app, [*db, "network", "devices"]).output
     result = runner.invoke(app, [*db, "network", "rename", "00:00:00:00:00:01", "x"])
     assert result.exit_code == 2
+
+
+# --------------------------------------------------------------------------- vigilancia periódica
+
+
+def test_check_devices_warns_once_per_new_device(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "m.db")
+    arp = {"text": ARP_ES.replace("192.168.1.20 ", "#").replace("3a-11-22-33-44-55", "")}
+    asked: list[list[str]] = []
+
+    def resolver(ips: list[str]) -> dict[str, str]:
+        asked.append(sorted(ips))
+        return {ip: f"equipo-{ip.rsplit('.', 1)[1]}" for ip in ips}
+
+    inspector = NetworkInspector(
+        conn,
+        runner=lambda args: arp["text"],
+        registry=lambda: REGISTRY,
+        local_addresses={"192.168.1.4"},
+        netmask=lambda _ip: "255.255.255.0",
+        resolver=resolver,
+    )
+    first = inspector.check_devices()  # solo el router: punto de partida
+    assert first.first_time and not first.new_devices
+    assert first.network_id == "a4:43:8c:fc:a1:d6"
+
+    arp["text"] = ARP_ES  # se conecta el móvil
+    check = inspector.check_devices()
+    assert [d.ip for d in check.new_devices] == ["192.168.1.20"]
+    assert check.new_devices[0].hostname == "equipo-20"
+
+    again = inspector.check_devices()
+    assert not again.new_devices  # se avisa una sola vez
+    # El nombre de cada equipo se pregunta una vez, no en cada revisión.
+    assert asked == [["192.168.1.254"], ["192.168.1.20"]]  # la 3.ª vez no pregunta nada
+    conn.close()
+
+
+def test_check_devices_without_network(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "m.db")
+    check = NetworkInspector(conn, registry=dict, local_addresses=set()).check_devices()
+    assert check.devices == () and check.network_id == ""
+    conn.close()

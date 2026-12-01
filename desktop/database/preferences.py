@@ -33,6 +33,8 @@ class Preferences:
     # Avisar si se conecta un dispositivo nuevo a la red (lectura pasiva de la tabla ARP).
     watch_network_devices: bool = True
     notifications: bool = True
+    # Modo no molestar: guardar los avisos leves durante juegos o pantalla completa.
+    quiet_mode: bool = True
     minimize_to_tray: bool = True
     heuristics_enabled: bool = True
     heuristics_threshold: int = 60

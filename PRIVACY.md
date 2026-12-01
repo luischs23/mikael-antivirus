@@ -16,6 +16,10 @@ web (sección Privacidad) y en el instalador, antes de instalar.
 - Nada del **inspector de red**: solo lee la configuración de tu equipo y pregunta a tu
   propio router (dentro de tu red local) qué puertos tiene abiertos. La lista de
   dispositivos de tu red se guarda solo en tu equipo.
+- Las contraseñas que compruebas en **Herramientas**. Solo se envían a Have I Been Pwned los
+  5 primeros caracteres de su huella SHA-1 (de 40), que comparten cientos de contraseñas
+  distintas; la comparación se hace en tu equipo y la contraseña no se guarda en ningún
+  sitio.
 
 ## Aplicación de escritorio
 

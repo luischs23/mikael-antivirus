@@ -36,6 +36,10 @@ con panel de administración (Next.js + Firebase). Monorepo.
 > dispositivos nuevos en la red, servicios peligrosos abiertos en el equipo y puertos
 > abiertos por UPnP en el router, sin escanear ni atacar a otros equipos (`network scan`).
 >
+> **Fase 18:** **herramientas**: destructor de archivos (sobrescribe antes de borrar),
+> comprobación de contraseñas filtradas sin enviar la contraseña (k-anonimato) y **modo no
+> molestar** durante juegos o pantalla completa (`tools shred/password/quiet`).
+>
 > Compilar el instalador: [desktop/build/README.md](desktop/build/README.md).
 > Instrucciones de la web: [web/README.md](web/README.md).
 >
@@ -455,6 +459,30 @@ Configuración → Protección → «Avisarme si se conecta un dispositivo nuevo
 Ponle nombre a tus dispositivos desde la pantalla o con
 `python main.py network rename <MAC> "Móvil de Ana"`. `network devices` lista todos.
 `network scan` devuelve el código 1 si hay algo que revisar.
+
+### Herramientas (Fase 18)
+
+Pantalla **Herramientas** de la app, o `python main.py tools ...`.
+
+**Destructor de archivos** (`tools shred <rutas> [--passes N] [--yes]`): sobrescribe el
+contenido con datos aleatorios, lo vacía, le cambia el nombre por uno aleatorio y lo borra.
+Nunca sigue enlaces ni uniones (*junctions*): borra el enlace, no lo que hay al otro lado.
+Se niega a tocar la raíz de una unidad, Windows, Archivos de programa, ProgramData, la
+carpeta del usuario o Documentos enteros, ni los datos de Mikael. En discos **SSD** no se
+puede garantizar al 100 % (el disco reparte las escrituras); para ellos lo más seguro es
+BitLocker.
+
+**¿Se ha filtrado tu contraseña?** (`tools password`, o `--stdin` para scripts): usa
+[Pwned Passwords](https://haveibeenpwned.com/Passwords) con *k-anonimato*: se calcula la
+huella SHA-1 y solo se envían sus **5 primeros caracteres**; la comparación se hace en el
+equipo. Código de salida 1 si está filtrada. (La búsqueda por correo de Have I Been Pwned es
+de pago y no se incluye.)
+
+**Modo no molestar:** Windows avisa (`SHQueryUserNotificationState`) si hay un juego o una
+aplicación a pantalla completa o el modo presentación. Mientras tanto, los avisos leves
+(firmas actualizadas, versión nueva…) se guardan y se muestran juntos al terminar; las
+**amenazas se avisan siempre** y la protección nunca se pausa. Se desactiva en
+Configuración → Apariencia. `tools quiet` muestra el estado actual.
 
 ### Actualización de firmas (Firebase)
 

@@ -84,6 +84,8 @@ from protection.process_monitor import terminate_process
 from protection.ransomware import THREAT_NAME as RANSOMWARE_THREAT
 from protection.ransomware import can_quarantine, resume_process
 from protection.realtime import RealtimeProtection, process_name
+from tools import pwned, shredder
+from tools.quiet_mode import BUSY_STATES, STATE_LABELS, notification_state
 from updater.app_updater import (
     MAX_INSTALLER_BYTES,
     is_installed_build,
@@ -165,6 +167,11 @@ network_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(network_app, name="network")
+tools_app = typer.Typer(
+    help="Herramientas: destructor de archivos, contraseñas filtradas y modo no molestar.",
+    no_args_is_help=True,
+)
+app.add_typer(tools_app, name="tools")
 release_app = typer.Typer(
     help="Publicar versiones del programa (para el administrador).", no_args_is_help=True
 )
@@ -1312,6 +1319,89 @@ def network_rename(
         err_console.print(f"[red]Error:[/red] no hay ningún dispositivo guardado con MAC {mac}.")
         raise typer.Exit(EXIT_ERROR)
     console.print(f"[green]✔[/green] Nombre guardado: {escape(name.strip())}")
+
+
+# --------------------------------------------------------------------------- herramientas
+
+
+@tools_app.command("shred")
+def tools_shred(
+    ctx: typer.Context,
+    paths: Annotated[list[Path], typer.Argument(help="Archivos o carpetas a destruir.")],
+    passes: Annotated[
+        int,
+        typer.Option(
+            "--passes", min=1, max=shredder.MAX_PASSES, help="Pasadas de datos aleatorios."
+        ),
+    ] = 1,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="No pedir confirmación.")] = False,
+) -> None:
+    """Borra archivos sin posibilidad de recuperarlos (los sobrescribe antes).
+
+    En discos SSD no se puede garantizar al 100 %: el disco guarda copias internas.
+    """
+    protected = factory.app_protected_paths(_ctx(ctx).settings)
+    problems = shredder.check_targets(paths, protected)
+    if problems:
+        for problem in problems:
+            err_console.print(f"[red]No se puede destruir:[/red] {escape(problem)}")
+        raise typer.Exit(EXIT_ERROR)
+    if not yes:
+        for p in paths:
+            console.print(f"  • {escape(str(p))}")
+        typer.confirm(
+            "Se destruirá para siempre (con todo su contenido si es una carpeta). ¿Continuar?",
+            abort=True,
+        )
+    try:
+        result = shredder.shred(paths, passes=passes, extra_protected=protected)
+    except shredder.ShredError as exc:
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        raise typer.Exit(EXIT_ERROR) from exc
+    for path, why in result.failed:
+        err_console.print(f"[yellow]No se pudo:[/yellow] {escape(path)} ({escape(why)})")
+    console.print(("[green]✔[/green] " if result.ok else "") + escape(result.summary))
+    if not result.ok:
+        raise typer.Exit(EXIT_THREATS)
+
+
+@tools_app.command("password")
+def tools_password(
+    from_stdin: Annotated[
+        bool, typer.Option("--stdin", help="Leer la contraseña de la entrada estándar.")
+    ] = False,
+) -> None:
+    """¿Aparece tu contraseña en filtraciones? (solo se envían 5 caracteres de su huella).
+
+    Código de salida 1 si está filtrada.
+    """
+    if from_stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+    else:
+        password = typer.prompt("Contraseña", hide_input=True)
+    try:
+        count = pwned.times_leaked(password)
+    except pwned.PwnedError as exc:
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        raise typer.Exit(EXIT_ERROR) from exc
+    style = "red" if count else "green"
+    console.print(f"[{style}]{escape(pwned.verdict(count))}[/{style}]")
+    if count:
+        raise typer.Exit(EXIT_THREATS)
+
+
+@tools_app.command("quiet")
+def tools_quiet() -> None:
+    """Muestra si Windows considera que estás ocupado (juego o pantalla completa)."""
+    state = notification_state()
+    if state is None:
+        console.print("No se pudo saber el estado (solo funciona en Windows).")
+        return
+    busy = state in BUSY_STATES
+    console.print(
+        f"Estado: {STATE_LABELS[state]}. "
+        + ("Los avisos leves se guardarán para después." if busy else "Los avisos se muestran.")
+    )
 
 
 @release_app.command("sign")

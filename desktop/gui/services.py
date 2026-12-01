@@ -24,6 +24,7 @@ from engine.quarantine import QuarantineManager
 from engine.signatures import SignatureStore
 from network.devices import DeviceStore
 from network.inspector import DeviceCheck, NetworkInspector, NetworkReport
+from tools import pwned, shredder
 from updater.app_updater import AppUpdateStatus, RemoteRelease, is_installed_build
 from updater.signature_updater import UpdateResult
 from updater.telemetry import TelemetryReport, new_install_id, os_description
@@ -135,6 +136,35 @@ class AppServices:
 
     def rename_network_device(self, mac: str, name: str, network: str | None = None) -> int:
         return DeviceStore(self.conn).rename(mac, name, network)
+
+    # ---------------------------------------------------------------- herramientas
+
+    def protected_paths(self) -> list[Path]:
+        """Carpetas de Mikael que el destructor nunca debe tocar (base, cuarentena, app)."""
+        return factory.app_protected_paths(self.base_settings)
+
+    def shred_problems(self, paths: list[Path]) -> list[str]:
+        return shredder.check_targets(paths, self.protected_paths())
+
+    def shred_paths(
+        self,
+        paths: list[Path],
+        passes: int = 1,
+        progress: shredder.Progress | None = None,
+        should_stop: shredder.StopCheck | None = None,
+    ) -> shredder.ShredResult:
+        """Destructor de archivos (hilo de trabajo)."""
+        return shredder.shred(
+            paths,
+            passes=passes,
+            extra_protected=self.protected_paths(),
+            progress=progress,
+            should_stop=should_stop,
+        )
+
+    def check_password(self, password: str) -> int:
+        """Veces que aparece en filtraciones (hilo de trabajo: consulta Internet)."""
+        return pwned.times_leaked(password)
 
     # ---------------------------------------------------------------- telemetría
 

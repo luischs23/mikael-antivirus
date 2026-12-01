@@ -69,6 +69,12 @@ export default function PrivacyPage() {
               propio router, dentro de tu red, qué puertos tiene abiertos. La lista de
               dispositivos se guarda solo en tu equipo.
             </li>
+            <li>
+              Las contraseñas que compruebas en Herramientas. Solo se envían a Have I Been Pwned
+              los 5 primeros caracteres de su huella SHA-1 (de 40), que comparten cientos de
+              contraseñas distintas; la comparación se hace en tu equipo y la contraseña no se
+              guarda en ningún sitio.
+            </li>
           </ul>
         </section>
 

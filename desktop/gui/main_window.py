@@ -38,6 +38,7 @@ from gui.views.network_view import NetworkView
 from gui.views.quarantine_view import QuarantineView
 from gui.views.scan_view import ScanView
 from gui.views.settings_view import SettingsView
+from gui.views.tools_view import ToolsView
 from gui.widgets import common
 from gui.workers.realtime_service import RealtimeService
 from gui.workers.scan_worker import ScanController, ScanOutcome
@@ -46,6 +47,7 @@ from network.devices import Device
 from network.inspector import DeviceCheck, NetworkReport
 from protection.handler import ThreatAction, ThreatEvent, ThreatSource
 from protection.ransomware import GuardError
+from tools.quiet_mode import QuietQueue, user_is_busy
 from updater.app_updater import AppUpdateStatus, RemoteRelease, launch_installer
 from updater.signature_updater import UpdateError, UpdateResult
 from updater.telemetry import send_report
@@ -53,6 +55,7 @@ from updater.telemetry import send_report
 logger = logging.getLogger(__name__)
 
 DEVICE_WATCH_INTERVAL_MS = 5 * 60 * 1000  # leer la tabla ARP tarda milisegundos
+QUIET_CHECK_INTERVAL_MS = 30 * 1000  # cada cuánto se mira si terminó la pantalla completa
 
 PAGES = (
     ("dashboard", "Panel"),
@@ -60,6 +63,7 @@ PAGES = (
     ("quarantine", "Cuarentena"),
     ("history", "Historial"),
     ("network", "Red"),
+    ("tools", "Herramientas"),
     ("settings", "Configuración"),
 )
 
@@ -95,6 +99,13 @@ class MainWindow(QMainWindow):
         self.history_view = HistoryView(services)
         self.settings_view = SettingsView(services)
         self.network_view = NetworkView(services)
+        self.tools_view = ToolsView(services)
+        # Modo no molestar: los avisos leves se guardan mientras el usuario juega o ve algo
+        # a pantalla completa. ``is_busy`` se puede sustituir en las pruebas.
+        self.is_busy: Callable[[], bool] = user_is_busy
+        self.quiet_queue = QuietQueue()
+        self.quiet_timer = QTimer(self)
+        self.quiet_timer.timeout.connect(self.release_quiet_notifications)
         self.network_runner = TaskRunner(self)
         # Vigilancia de dispositivos nuevos en la red (cada pocos minutos, muy ligera).
         self.device_watch_runner = TaskRunner(self)
@@ -107,6 +118,7 @@ class MainWindow(QMainWindow):
             "quarantine": self.quarantine_view,
             "history": self.history_view,
             "network": self.network_view,
+            "tools": self.tools_view,
             "settings": self.settings_view,
         }
 
@@ -343,6 +355,26 @@ class MainWindow(QMainWindow):
             self.update_device_watch()  # encender o apagar la vigilancia de la red
 
     def notify(self, title: str, message: str, critical: bool = False) -> None:
+        if not critical and self.services.preferences.quiet_mode and self.is_busy():
+            # Las amenazas (critical) se avisan siempre; lo demás, al terminar el juego.
+            self.quiet_queue.hold(title, message)
+            if not self.quiet_timer.isActive():
+                self.quiet_timer.start(QUIET_CHECK_INTERVAL_MS)
+            return
+        self._show_notification(title, message, critical)
+
+    @Slot()
+    def release_quiet_notifications(self) -> bool:
+        """Muestra los avisos guardados si el usuario ya no está ocupado."""
+        if self.services.preferences.quiet_mode and self.is_busy():
+            return False
+        self.quiet_timer.stop()
+        held = self.quiet_queue.release()
+        if held is not None:
+            self._show_notification(*held)
+        return held is not None
+
+    def _show_notification(self, title: str, message: str, critical: bool = False) -> None:
         if self.tray is not None and self.services.preferences.notifications:
             self.tray.notify(title, message, critical)
             if critical:
@@ -556,6 +588,8 @@ class MainWindow(QMainWindow):
         self.network_runner.wait()
         self.device_watch_timer.stop()
         self.device_watch_runner.wait()
+        self.quiet_timer.stop()
+        self.tools_view.shutdown()
         self.scan_controller.cancel()
         self.scan_controller.wait()
         self.realtime.stop()

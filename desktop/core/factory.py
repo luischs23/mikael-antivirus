@@ -10,12 +10,13 @@ from __future__ import annotations
 import dataclasses
 import os
 import sqlite3
+import sys
 import urllib.parse
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from config.settings import Settings
+from config.settings import DESKTOP_DIR, Settings
 from database.db import packages_dir
 from database.preferences import Preferences
 from engine.detection import DetectionEngine
@@ -85,6 +86,15 @@ def own_paths(settings: Settings, include_data_dir: bool = False) -> list[str]:
     ]
     if include_data_dir:
         paths.append(str(settings.db_path.parent))
+    return paths
+
+
+def app_protected_paths(settings: Settings) -> list[Path]:
+    """Lo que el destructor de archivos nunca debe tocar: los datos de Mikael (base,
+    cuarentena, firmas) y la carpeta del programa."""
+    paths = [Path(p) for p in own_paths(settings, include_data_dir=True)]
+    program = Path(sys.executable).parent if getattr(sys, "frozen", False) else DESKTOP_DIR
+    paths.append(program)
     return paths
 
 

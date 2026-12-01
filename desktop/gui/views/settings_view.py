@@ -66,6 +66,15 @@ class SettingsView(QWidget):
         self.notifications_check = QCheckBox("Mostrar notificaciones al detectar amenazas")
         self.tray_check = QCheckBox("Al cerrar la ventana, seguir en la bandeja del sistema")
         form.addRow(self.notifications_check)
+        self.quiet_check = QCheckBox(
+            "Modo no molestar: guardar los avisos leves mientras juego o veo algo a pantalla "
+            "completa"
+        )
+        self.quiet_check.setToolTip(
+            "Las amenazas se avisan siempre. Los demás avisos (firmas actualizadas, versión "
+            "nueva…) se muestran juntos al salir de la pantalla completa."
+        )
+        form.addRow(self.quiet_check)
         form.addRow(self.tray_check)
         self.autostart_check = QCheckBox("Iniciar Mikael Antivirus con Windows")
         if not autostart.is_supported():
@@ -220,6 +229,7 @@ class SettingsView(QWidget):
     def load(self, prefs: Preferences) -> None:
         self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(prefs.theme)))
         self.notifications_check.setChecked(prefs.notifications)
+        self.quiet_check.setChecked(prefs.quiet_mode)
         self.tray_check.setChecked(prefs.minimize_to_tray)
         # El inicio con Windows vive en el registro (fuente real), no en las preferencias:
         # si el usuario lo quita desde el Administrador de tareas, aquí se refleja.
@@ -309,6 +319,7 @@ class SettingsView(QWidget):
             watch_network_devices=self.network_watch_check.isChecked(),
             auto_quarantine=self.auto_quarantine_check.isChecked(),
             notifications=self.notifications_check.isChecked(),
+            quiet_mode=self.quiet_check.isChecked(),
             minimize_to_tray=self.tray_check.isChecked(),
             heuristics_enabled=self.heuristics_check.isChecked(),
             heuristics_threshold=self.threshold_spin.value(),

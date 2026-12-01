@@ -18,6 +18,7 @@
   #define MyAppVersion "0.0.0"
 #endif
 #define MyAppName "Mikael Antivirus"
+#define MySourceUrl "https://github.com/luischs23/mikael-antivirus"
 #define MyAppExe "MikaelAntivirus.exe"
 #define MyDataDir "{localappdata}\MikaelAntivirus"
 
@@ -28,8 +29,19 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher=Mikael Antivirus
+AppPublisherURL={#MySourceUrl}
+AppSupportURL={#MySourceUrl}
 VersionInfoVersion={#MyAppVersion}
 VersionInfoDescription=Instalador de {#MyAppName}
+; Nombre y versión del producto: SignPath exige que coincidan en todo lo que firma.
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}
+VersionInfoCompany=Mikael Antivirus
+VersionInfoCopyright=Software libre, licencia GPL-3.0-or-later
+; Licencia (software libre) y aviso de privacidad y cambios en el sistema ANTES de
+; instalar: SignPath Foundation exige anunciar ambos durante la instalación.
+LicenseFile=..\..\LICENSE
+InfoBeforeFile=installer_info.txt
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
@@ -59,6 +71,10 @@ Name: "desktopicon"; Description: "Crear un acceso directo en el escritorio"; Gr
 
 [Files]
 Source: "dist\MikaelAntivirus\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Software libre: la licencia y los avisos de autoría viajan con el programa.
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\PRIVACY.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
@@ -77,6 +93,9 @@ Filename: "{app}\mikael-cli.exe"; Parameters: "web install-host"; Flags: runhidd
 ; Copia la DLL a Archivos de programa y la registra en HKLM (ver protection/amsi_registration.py).
 Filename: "{app}\mikael-cli.exe"; Parameters: "amsi install"; Verb: "runas"; Flags: shellexec runhidden waituntilterminated; Tasks: amsi; StatusMsg: "Activando la protección de scripts (AMSI)..."
 Filename: "{app}\{#MyAppExe}"; Description: "Abrir {#MyAppName}"; Flags: nowait postinstall skipifsilent
+; Actualización desde la propia app (updater/app_updater.py la lanza con /SILENT
+; /AUTOUPDATE=1 y se cierra): al terminar, volver a abrirla.
+Filename: "{app}\{#MyAppExe}"; Flags: nowait; Check: IsAutoUpdate
 
 [UninstallRun]
 ; Cerrar la app (y la protección en tiempo real) antes de borrar sus archivos.
@@ -90,6 +109,12 @@ Filename: "{app}\mikael-cli.exe"; Parameters: "web uninstall-host"; Flags: runhi
 const
   // El mismo CLSID que protection/amsi_registration.py (AMSI_CLSID).
   AmsiProviderKey = 'SOFTWARE\Microsoft\AMSI\Providers\{5D3A9C47-8E21-4F6B-9B0D-2C7E41A86F13}';
+
+// /AUTOUPDATE=1: lo pasa la app al actualizarse a sí misma.
+function IsAutoUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:AUTOUPDATE|0}') = '1';
+end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var

@@ -1,0 +1,192 @@
+# Compila y prueba Mikael Antivirus en los servidores de GitHub (Windows y Linux).
+#
+# - En cada push y pull request: pruebas de la app de escritorio y de la web.
+# - En la rama main (o a mano, "Run workflow"): además crea el instalador.
+#
+# Firma de código con SignPath (opcional): se activa sola cuando existen la variable
+# SIGNPATH_ORGANIZATION_ID y el secreto SIGNPATH_API_TOKEN en el repositorio
+# (Settings -> Secrets and variables -> Actions). Mientras no existan, el instalador
+# se genera SIN firma Authenticode. Guía: desktop/build/README.md, "Firma de código".
+#
+# SignPath exige que todo lo que se firma salga de aquí: compilado en servidores de
+# GitHub a partir del código del repositorio, nunca desde un equipo personal.
+
+name: Compilar
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read # SignPath descarga el artefacto sin firmar desde esta ejecución
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  escritorio:
+    name: Pruebas (escritorio)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            desktop/requirements*.txt
+      - name: Instalar dependencias
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python -m pip install --upgrade pip
+          .venv\Scripts\python -m pip install -r requirements.txt -r requirements-dev.txt
+      - name: Calidad del código
+        run: |
+          .venv\Scripts\python -m ruff check .
+          .venv\Scripts\python -m ruff format --check .
+          .venv\Scripts\python -m mypy
+      - name: Pruebas
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: .venv\Scripts\python -m pytest -q -p no:cacheprovider
+
+  web:
+    name: Pruebas (web)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run check
+
+  instalador:
+    name: Instalador de Windows
+    needs: [escritorio]
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    env:
+      SIGNING_ENABLED: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            desktop/requirements*.txt
+      - name: Instalar dependencias e Inno Setup
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python -m pip install --upgrade pip
+          .venv\Scripts\python -m pip install -r requirements.txt "pyinstaller>=6.10"
+          choco install innosetup --no-progress -y
+      - name: Configuración pública de la app (.env)
+        # Solo valores públicos: el ID del proyecto de Firebase no es un secreto.
+        env:
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+        run: |
+          "FIREBASE_PROJECT_ID=$env:FIREBASE_PROJECT_ID" | Out-File -Encoding utf8 .env
+      - name: Versión
+        id: version
+        run: |
+          $v = (.venv\Scripts\python -c "from version import __version__; print(__version__)").Trim()
+          "version=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+
+      - name: Compilar los ejecutables
+        run: .\build\build.ps1 -SkipTests -SkipInstaller
+
+      # ---------------------------------------------------------- firma de los ejecutables
+      - name: Subir ejecutables sin firmar
+        id: unsigned-app
+        if: env.SIGNING_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: programa-sin-firmar
+          path: desktop/build/dist/MikaelAntivirus
+          retention-days: 3
+      - name: Firmar los ejecutables (SignPath)
+        if: env.SIGNING_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: mikael-antivirus
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY || 'release-signing' }}
+          artifact-configuration-slug: programa
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600 # cada versión se aprueba a mano
+          output-artifact-directory: desktop/build/dist/MikaelAntivirus-firmado
+          parameters: |
+            version: "${{ steps.version.outputs.version }}"
+      - name: Usar los ejecutables firmados
+        if: env.SIGNING_ENABLED == 'true'
+        run: |
+          Remove-Item build\dist\MikaelAntivirus -Recurse -Force
+          Rename-Item build\dist\MikaelAntivirus-firmado MikaelAntivirus
+
+      # ---------------------------------------------------------- instalador
+      - name: Crear el instalador
+        run: .\build\build.ps1 -InstallerOnly
+
+      - name: Subir instalador sin firmar
+        id: unsigned-installer
+        if: env.SIGNING_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: instalador-sin-firmar
+          path: desktop/build/dist/installer/MikaelAntivirus-${{ steps.version.outputs.version }}.exe
+          retention-days: 3
+      - name: Firmar el instalador (SignPath)
+        if: env.SIGNING_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: mikael-antivirus
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY || 'release-signing' }}
+          artifact-configuration-slug: instalador
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: desktop/build/dist/installer-firmado
+          parameters: |
+            version: "${{ steps.version.outputs.version }}"
+      - name: Usar el instalador firmado
+        if: env.SIGNING_ENABLED == 'true'
+        run: |
+          Copy-Item build\dist\installer-firmado\*.exe build\dist\installer\ -Force
+
+      - name: SHA-256 del instalador
+        run: |
+          $file = "build\dist\installer\MikaelAntivirus-${{ steps.version.outputs.version }}.exe"
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+          "### Mikael Antivirus ${{ steps.version.outputs.version }}" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          "- SHA-256: ``$hash``" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          "- Firmado con Authenticode: $env:SIGNING_ENABLED" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      - name: Publicar el instalador como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: MikaelAntivirus-${{ steps.version.outputs.version }}
+          path: desktop/build/dist/installer/MikaelAntivirus-${{ steps.version.outputs.version }}.exe
+          retention-days: 30

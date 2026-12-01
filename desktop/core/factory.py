@@ -12,6 +12,7 @@ import os
 import sqlite3
 import urllib.parse
 from collections.abc import Callable, Iterable, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from config.settings import Settings
@@ -28,6 +29,7 @@ from engine.yara_engine import YaraEngine, YaraUnavailableError
 from protection.decoys import DecoyManager
 from protection.handler import ResponsePolicy
 from protection.realtime import RealtimeConfig, expand_watch_paths
+from updater.app_updater import AppUpdater
 from updater.signature_updater import FirestoreReader, SignatureUpdater
 
 if TYPE_CHECKING:
@@ -211,6 +213,11 @@ def targets_for(
     return [ScanTarget(p) for p in paths]
 
 
+def _is_emulator(settings: Settings) -> bool:
+    """HTTP sin cifrar solo se permite contra el emulador local de Firebase."""
+    return urllib.parse.urlparse(settings.firestore_url).hostname in {"127.0.0.1", "localhost"}
+
+
 def build_signature_updater(settings: Settings, conn: sqlite3.Connection) -> SignatureUpdater:
     """Actualizador de firmas configurado desde ``.env`` y ``settings.toml``.
 
@@ -218,11 +225,6 @@ def build_signature_updater(settings: Settings, conn: sqlite3.Connection) -> Sig
         UpdateError: si falta el ID del proyecto de Firebase.
     """
     reader = FirestoreReader(settings.firebase_project_id, settings.firestore_url)
-    # HTTP sin cifrar solo se permite contra el emulador local de Firebase.
-    is_emulator = urllib.parse.urlparse(settings.firestore_url).hostname in {
-        "127.0.0.1",
-        "localhost",
-    }
     return SignatureUpdater(
         conn,
         settings.db_path,
@@ -230,7 +232,28 @@ def build_signature_updater(settings: Settings, conn: sqlite3.Connection) -> Sig
         document_path=settings.signatures_doc,
         max_size=settings.update_max_size,
         public_key=settings.update_public_key,
-        allow_insecure_local=is_emulator,
+        allow_insecure_local=_is_emulator(settings),
+    )
+
+
+def app_updates_dir(settings: Settings) -> Path:
+    """Carpeta donde se descargan los instaladores nuevos (dentro de la de datos)."""
+    return settings.db_path.parent / "updates"
+
+
+def build_app_updater(settings: Settings, current_version: str) -> AppUpdater:
+    """Actualizador del programa (misma clave pública que los paquetes de firmas).
+
+    Raises:
+        UpdateError: si falta el ID del proyecto de Firebase.
+    """
+    reader = FirestoreReader(settings.firebase_project_id, settings.firestore_url)
+    return AppUpdater(
+        reader,
+        current_version,
+        app_updates_dir(settings),
+        public_key=settings.update_public_key,
+        allow_insecure_local=_is_emulator(settings),
     )
 
 

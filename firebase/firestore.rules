@@ -82,9 +82,13 @@ service cloud.firestore {
     // ---------------------------------------------------------------- versiones de la app
     // releases/latest = la versión que muestra la página de descarga.
     // releases/{versión} = historial (p. ej. releases/0.7.0).
+    // signature = firma Ed25519 de versión + SHA-256 + tamaño (python main.py release sign).
+    // La app no instala versiones sin firma válida; aquí solo se limita su formato.
     function isValidRelease(releaseId, data) {
       return data.keys().hasAll(['version', 'url', 'sha256', 'size', 'published_at'])
-        && data.keys().hasOnly(['version', 'url', 'sha256', 'size', 'published_at', 'notes'])
+        && data.keys().hasOnly(['version', 'url', 'sha256', 'size', 'published_at', 'notes',
+                                'signature'])
+        && optionalString(data, 'signature', 200)
         && data.version is string && data.version.matches('^[0-9]+\\.[0-9]+\\.[0-9]+$')
         && (releaseId == 'latest' || releaseId == data.version)
         && data.url is string && data.url.matches('^https://.+')

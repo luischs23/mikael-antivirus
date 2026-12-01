@@ -28,10 +28,69 @@ Resultado:
 
 ## Publicar una versión nueva
 
+Desde la Fase 16 las apps instaladas **se actualizan solas** (preguntando antes al usuario),
+así que cada versión publicada debe llevar una **firma Ed25519**. Sin ella, la app se niega a
+instalarla.
+
 1. Cambia el número en `desktop/version.py` (por ejemplo `1.0.1`).
-2. Ejecuta `.\build\build.ps1`.
-3. En la web, entra en `/admin` → **Versiones**, escribe la versión, elige el instalador y
-   pulsa **Publicar versión**. La página Descargar lo mostrará en alrededor de un minuto.
+2. Crea el instalador, de una de estas dos formas:
+   - **En tu equipo:** `.\build\build.ps1`.
+   - **En GitHub Actions** (necesario para la firma de SignPath): sube los cambios a `main`.
+     El flujo **Compilar** crea el instalador. Descárgalo desde la ejecución, en
+     *Artifacts* → `MikaelAntivirus-X.Y.Z`.
+3. Firma la versión con tu clave privada (la misma de los paquetes de firmas, guardada
+   **fuera** del repositorio):
+   ```powershell
+   .venv\Scripts\python main.py release sign ruta\MikaelAntivirus-1.0.1.exe --sign-key ruta\clave_privada.pem
+   ```
+   Firma el instalador **definitivo**. Si después lo firma SignPath, su SHA-256 cambia y hay
+   que firmar el ya firmado.
+4. En la web, entra en `/admin` → **Versiones**, elige el instalador, pega la salida del
+   comando anterior y pulsa **Publicar versión**. El panel comprueba que el archivo es el
+   firmado y verifica la firma (con `NEXT_PUBLIC_UPDATE_PUBLIC_KEY`).
+5. En unas horas, o al pulsar "Buscar actualizaciones", las apps instaladas muestran
+   "Actualizar a la versión X". Al aceptar, descargan el instalador, comprueban SHA-256 y
+   firma, se cierran, se actualizan en silencio (`/SILENT /AUTOUPDATE=1`) y se vuelven a
+   abrir.
+
+También desde la consola: `mikael-cli self-update` (comprobar) y
+`mikael-cli self-update --install`.
+
+## Firma de código (SignPath, gratis para código abierto)
+
+La firma Authenticode es la que quita el aviso de SmartScreen "editor desconocido".
+[SignPath Foundation](https://signpath.org/) la ofrece gratis a proyectos de código abierto.
+El certificado sale a nombre de "SignPath Foundation", y SmartScreen deja de avisar a medida
+que el programa firmado gana reputación (no es instantáneo).
+
+**Requisitos que ya cumple el repositorio:** licencia GPL-3.0 (aprobada por OSI), política de
+firma (`CODE_SIGNING.md` y la página `/firma-de-codigo`), política de privacidad mostrada en
+el instalador, compilación en GitHub Actions (`.github/workflows/build.yml`) y configuraciones
+de artefactos (`.signpath/artifact-configurations/`).
+
+**Lo que tienes que hacer tú:**
+
+1. Haz **público** el repositorio en GitHub (Settings → General → Danger Zone).
+2. Activa la **verificación en dos pasos** en tu cuenta de GitHub.
+3. Activa **Private vulnerability reporting** (Settings → Code security), que es lo que
+   explica `SECURITY.md`.
+4. Publica al menos una versión sin firmar (por ejemplo, en *Releases* de GitHub o en la
+   web): SignPath pide que el proyecto ya esté publicado.
+5. Solicita el alta en <https://signpath.org/apply>.
+6. Cuando te acepten, en SignPath:
+   - Crea el proyecto con el slug `mikael-antivirus`.
+   - Crea dos configuraciones de artefacto con los slugs `programa` e `instalador`, copiando
+     los XML de `.signpath/artifact-configurations/`.
+   - Conecta el repositorio de GitHub como *trusted build system*.
+7. En GitHub (Settings → Secrets and variables → Actions):
+   - Secreto `SIGNPATH_API_TOKEN`.
+   - Variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_SIGNING_POLICY` (por defecto
+     `release-signing`) y `FIREBASE_PROJECT_ID`.
+8. En la web, cambia `CODE_SIGNING_ACTIVE` a `true` en `web/lib/site.ts` y actualiza
+   `CODE_SIGNING.md`.
+
+A partir de ahí, cada push a `main` pide la firma. La apruebas a mano en SignPath, el flujo
+firma los ejecutables, crea el instalador y lo firma también.
 
 ## Dónde guarda las cosas la app instalada
 
@@ -49,9 +108,11 @@ cuarentena podría contener archivos del usuario.
 
 ## Avisos esperables
 
-- **SmartScreen** ("Windows protegió su PC"): el instalador no está firmado con un
-  certificado de firma de código, que es de pago. Es normal en proyectos nuevos. La página
-  Descargar explica cómo comprobar el SHA-256 y continuar.
+- **SmartScreen** ("Windows protegió su PC"): mientras SignPath no apruebe el proyecto, el
+  instalador no lleva firma Authenticode (ver "Firma de código"). Es normal en proyectos
+  nuevos. La página Descargar explica cómo comprobar el SHA-256 y continuar.
+- **Permiso de administrador al actualizar:** si el usuario activó la protección AMSI, el
+  instalador vuelve a registrar la DLL y Windows pide permiso una vez.
 - **Falsos positivos de otros antivirus**: algunos marcan cualquier ejecutable creado con
   PyInstaller. Si pasa, envía el archivo a Microsoft como falso positivo en
   https://www.microsoft.com/wdsi/filesubmission.

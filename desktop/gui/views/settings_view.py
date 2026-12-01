@@ -23,9 +23,10 @@ from PySide6.QtWidgets import (
 
 from core import autostart
 from database.preferences import Preferences
-from gui.services import APP_NAME, APP_VERSION, AppServices
+from gui.services import APP_LICENSE, APP_NAME, APP_SOURCE_URL, APP_VERSION, AppServices
 from gui.widgets import common
 from gui.widgets.common import button_row, make_button, muted, page_header
+from updater.app_updater import RemoteRelease
 from updater.telemetry import new_install_id
 
 THEME_CHOICES = (("system", "Igual que Windows"), ("dark", "Oscuro"), ("light", "Claro"))
@@ -34,6 +35,7 @@ THEME_CHOICES = (("system", "Igual que Windows"), ("dark", "Oscuro"), ("light", 
 class SettingsView(QWidget):
     preferences_saved = Signal(object)  # Preferences
     update_requested = Signal()
+    app_update_requested = Signal()
 
     def __init__(self, services: AppServices) -> None:
         super().__init__()
@@ -148,7 +150,19 @@ class SettingsView(QWidget):
         self.update_button = make_button("Buscar actualizaciones")
         self.update_button.clicked.connect(self.update_requested)
         box.addLayout(button_row(self.update_button))
-        self.auto_update_check = QCheckBox("Buscar e instalar firmas nuevas automáticamente")
+        # Versión nueva del PROGRAMA (no de las firmas): solo se muestra si la hay.
+        self.app_update_status = QLabel("")
+        self.app_update_status.setWordWrap(True)
+        self.app_update_status.setVisible(False)
+        box.addWidget(self.app_update_status)
+        self.app_update_button = make_button("Actualizar el programa", "primary")
+        self.app_update_button.clicked.connect(self.app_update_requested)
+        self.app_update_button.setVisible(False)
+        box.addLayout(button_row(self.app_update_button))
+        self.auto_update_check = QCheckBox(
+            "Buscar actualizaciones automáticamente (las firmas se instalan solas; "
+            "las versiones nuevas del programa te las pregunto antes)"
+        )
         box.addWidget(self.auto_update_check)
         self.telemetry_check = QCheckBox("Enviar estadísticas anónimas de uso (opcional)")
         box.addWidget(self.telemetry_check)
@@ -181,6 +195,15 @@ class SettingsView(QWidget):
                 f"Cuarentena: {s.quarantine_dir}\nReglas YARA: {s.yara_rules_dir}"
             )
         )
+        # La GPL exige poder obtener el código: enlace visible desde la propia app.
+        source = QLabel(
+            f"Software libre con licencia {APP_LICENSE} y sin ninguna garantía.<br>"
+            f'Código fuente: <a href="{APP_SOURCE_URL}">{APP_SOURCE_URL}</a>'
+        )
+        source.setObjectName("Muted")
+        source.setWordWrap(True)
+        source.setOpenExternalLinks(True)
+        about_layout.addWidget(source)
         layout.addWidget(about)
         layout.addStretch(1)
 
@@ -232,6 +255,27 @@ class SettingsView(QWidget):
         if message:
             lines.append(message)
         self.update_status.setText("\n".join(lines))
+
+    def show_app_update(
+        self, remote: RemoteRelease | None, can_install: bool, busy: bool = False
+    ) -> None:
+        """Muestra (u oculta) el aviso de versión nueva del programa."""
+        if remote is None:
+            self.app_update_status.setVisible(False)
+            self.app_update_button.setVisible(False)
+            return
+        text = f"Hay una versión nueva del programa: {APP_NAME} {remote.version}."
+        if remote.notes:
+            text += f"\nNovedades: {remote.notes}"
+        if not can_install:
+            text += "\n(Esta copia no está instalada: descárgala desde la página web.)"
+        self.app_update_status.setText(text)
+        self.app_update_status.setVisible(True)
+        self.app_update_button.setVisible(can_install)
+        self.app_update_button.setEnabled(not busy)
+        self.app_update_button.setText(
+            "Descargando y verificando…" if busy else f"Actualizar a la versión {remote.version}"
+        )
 
     def set_updating(self, running: bool) -> None:
         self.update_button.setEnabled(not running and self._services.updates_configured)

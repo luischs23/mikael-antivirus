@@ -174,6 +174,72 @@ class FirestoreReader:
 
 
 # =============================================================================
+# Descarga verificada (la usan las firmas y las actualizaciones del programa)
+# =============================================================================
+
+Progress = Callable[[int, int], None]
+
+
+def download_verified(
+    open_fn: Opener,
+    url: str,
+    dest: Path,
+    *,
+    size: int,
+    sha256: str,
+    max_size: int,
+    timeout: float = DEFAULT_TIMEOUT,
+    progress: Progress | None = None,
+) -> None:
+    """Descarga ``url`` en ``dest`` calculando el SHA-256 mientras llegan los datos.
+
+    Corta en cuanto se recibe más de lo publicado (un servidor malicioso no puede llenar
+    el disco) y al final exige el tamaño y el SHA-256 exactos. ``progress(recibido,
+    total)`` se llama tras cada bloque. Si algo falla, ``dest`` puede quedar a medias:
+    lo borra quien llama.
+    """
+    digest = hashlib.sha256()
+    received = 0
+    try:
+        with open_fn(url, timeout=timeout) as response, dest.open("wb") as out:
+            while chunk := response.read(DOWNLOAD_CHUNK):
+                received += len(chunk)
+                if received > size or received > max_size:
+                    raise UpdateError(
+                        "La descarga es más grande de lo publicado", UpdateErrorKind.INTEGRITY
+                    )
+                digest.update(chunk)
+                out.write(chunk)
+                if progress is not None:
+                    progress(received, size)
+    except urllib.error.HTTPError as exc:
+        raise UpdateError(f"Descarga fallida (HTTP {exc.code})", UpdateErrorKind.NETWORK) from exc
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        raise UpdateError(f"Descarga interrumpida: {exc}", UpdateErrorKind.NETWORK) from exc
+    except http.client.HTTPException as exc:  # p. ej. IncompleteRead: conexión cortada
+        raise UpdateError(f"Descarga interrumpida: {exc!r}", UpdateErrorKind.NETWORK) from exc
+    if received != size:
+        raise UpdateError(
+            f"Descarga incompleta ({received} de {size} bytes)", UpdateErrorKind.INTEGRITY
+        )
+    if digest.hexdigest() != sha256:
+        raise UpdateError(
+            "El SHA-256 descargado no coincide con el publicado", UpdateErrorKind.INTEGRITY
+        )
+
+
+def check_download_url(url: object, allow_insecure_local: bool) -> str:
+    """Solo HTTPS (HTTP local se admite para el emulador de Firebase y las pruebas)."""
+    if not isinstance(url, str):
+        raise UpdateError("URL publicada inválida", UpdateErrorKind.REMOTE_DATA)
+    parsed = urllib.parse.urlparse(url)
+    is_local_http = parsed.scheme == "http" and parsed.hostname in _LOCAL_HOSTS
+    if parsed.scheme != "https" and not (allow_insecure_local and is_local_http):
+        raise UpdateError("La URL de descarga debe usar HTTPS", UpdateErrorKind.REMOTE_DATA)
+    return url
+
+
+# =============================================================================
 # Actualizador
 # =============================================================================
 
@@ -324,35 +390,15 @@ class SignatureUpdater:
         )
 
     def _download(self, remote: RemotePackage, dest: Path) -> None:
-        digest = hashlib.sha256()
-        received = 0
-        try:
-            with self._open(remote.url, timeout=self._timeout) as response, dest.open("wb") as out:
-                while chunk := response.read(DOWNLOAD_CHUNK):
-                    received += len(chunk)
-                    if received > remote.size or received > self._max_size:
-                        raise UpdateError(
-                            "La descarga es más grande de lo publicado", UpdateErrorKind.INTEGRITY
-                        )
-                    digest.update(chunk)
-                    out.write(chunk)
-        except urllib.error.HTTPError as exc:
-            raise UpdateError(
-                f"Descarga fallida (HTTP {exc.code})", UpdateErrorKind.NETWORK
-            ) from exc
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-            raise UpdateError(f"Descarga interrumpida: {exc}", UpdateErrorKind.NETWORK) from exc
-        except http.client.HTTPException as exc:  # p. ej. IncompleteRead: conexión cortada
-            raise UpdateError(f"Descarga interrumpida: {exc!r}", UpdateErrorKind.NETWORK) from exc
-        if received != remote.size:
-            raise UpdateError(
-                f"Descarga incompleta ({received} de {remote.size} bytes)",
-                UpdateErrorKind.INTEGRITY,
-            )
-        if digest.hexdigest() != remote.sha256:
-            raise UpdateError(
-                "El SHA-256 descargado no coincide con el publicado", UpdateErrorKind.INTEGRITY
-            )
+        download_verified(
+            self._open,
+            remote.url,
+            dest,
+            size=remote.size,
+            sha256=remote.sha256,
+            max_size=self._max_size,
+            timeout=self._timeout,
+        )
 
     def _activate(self, version: int, file_name: str, sha256: str) -> None:
         """Cambia el paquete activo en UNA transacción (atómico)."""

@@ -6,6 +6,10 @@ del escaneo y de la protección en tiempo real. No contiene lógica de detecció
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
+from pathlib import Path
+
 from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
@@ -39,8 +43,11 @@ from gui.workers.scan_worker import ScanController, ScanOutcome
 from gui.workers.task_runner import TaskRunner
 from protection.handler import ThreatAction, ThreatEvent, ThreatSource
 from protection.ransomware import GuardError
-from updater.signature_updater import UpdateResult
+from updater.app_updater import AppUpdateStatus, RemoteRelease, launch_installer
+from updater.signature_updater import UpdateError, UpdateResult
 from updater.telemetry import send_report
+
+logger = logging.getLogger(__name__)
 
 PAGES = (
     ("dashboard", "Panel"),
@@ -66,7 +73,13 @@ class MainWindow(QMainWindow):
         self.realtime = RealtimeService(services, self)
         self.update_runner = TaskRunner(self)
         self.telemetry_runner = TaskRunner(self)
+        self.app_check_runner = TaskRunner(self)
+        self.app_download_runner = TaskRunner(self)
         self._manual_update = False
+        self._app_release: RemoteRelease | None = None
+        self._notified_app_version: str | None = None
+        # Se puede sustituir en las pruebas (no se ejecuta ningún instalador de verdad).
+        self.launch_installer: Callable[[Path], None] = launch_installer
         self.update_timer = QTimer(self)
         self.update_timer.timeout.connect(lambda: self.check_for_updates(manual=False))
 
@@ -165,6 +178,13 @@ class MainWindow(QMainWindow):
         self.settings_view.update_requested.connect(lambda: self.check_for_updates(manual=True))
         self.update_runner.finished.connect(self._on_update_finished)
         self.update_runner.failed.connect(self._on_update_failed)
+        self.settings_view.app_update_requested.connect(self.install_app_update)
+        self.app_check_runner.finished.connect(self._on_app_check_finished)
+        self.app_check_runner.failed.connect(
+            lambda msg: logger.info("No se pudo buscar una versión nueva del programa: %s", msg)
+        )
+        self.app_download_runner.finished.connect(self._on_app_download_finished)
+        self.app_download_runner.failed.connect(self._on_app_download_failed)
         self.telemetry_runner.finished.connect(self._on_telemetry_sent)
         self.realtime.state_changed.connect(self._on_protection_state)
         self.realtime.threat_detected.connect(self._on_realtime_threat)
@@ -366,7 +386,62 @@ class MainWindow(QMainWindow):
         if started:
             self._manual_update = manual
             self.settings_view.set_updating(True)
+        self.check_app_update()  # y, de paso, si hay versión nueva del programa
         return started
+
+    # ------------------------------------------------------------------ versión nueva del programa
+
+    @Slot()
+    def check_app_update(self) -> bool:
+        if not self.services.updates_configured:
+            return False
+        return self.app_check_runner.start(self.services.check_app_update)
+
+    @Slot(object)
+    def _on_app_check_finished(self, status: AppUpdateStatus) -> None:
+        remote = status.remote if status.update_available else None
+        self._app_release = remote
+        self.settings_view.show_app_update(remote, self.services.can_install_app_updates)
+        if remote is not None and self._notified_app_version != remote.version:
+            self._notified_app_version = remote.version  # un aviso por versión
+            self.notify(
+                "Versión nueva disponible",
+                f"{APP_NAME} {remote.version} está lista. Actualízala desde Configuración.",
+            )
+
+    @Slot()
+    def install_app_update(self) -> bool:
+        """Descarga, verifica y ejecuta el instalador nuevo (siempre preguntando antes)."""
+        remote = self._app_release
+        if remote is None or not self.services.can_install_app_updates:
+            return False
+        if self.app_download_runner.is_running:
+            return False
+        if not common.confirm(
+            self,
+            "Actualizar el programa",
+            f"Se descargará {APP_NAME} {remote.version}, se comprobará su firma digital y "
+            "se instalará. Mikael se cerrará unos segundos y volverá a abrirse solo.\n\n"
+            "¿Continuar?",
+        ):
+            return False
+        self.settings_view.show_app_update(remote, can_install=True, busy=True)
+        return self.app_download_runner.start(lambda: self.services.download_app_update(remote))
+
+    @Slot(object)
+    def _on_app_download_finished(self, installer: Path) -> None:
+        try:
+            self.launch_installer(installer)
+        except UpdateError as exc:
+            self._on_app_download_failed(str(exc))
+            return
+        # El instalador espera a que la app se cierre para reemplazar sus archivos.
+        self.quit_app()
+
+    @Slot(str)
+    def _on_app_download_failed(self, message: str) -> None:
+        self.settings_view.show_app_update(self._app_release, self.services.can_install_app_updates)
+        common.show_error(self, "Actualizar el programa", message)
 
     @Slot(object)
     def _on_update_finished(self, result: UpdateResult) -> None:
@@ -405,6 +480,8 @@ class MainWindow(QMainWindow):
         self.update_timer.stop()
         self.update_runner.wait()
         self.telemetry_runner.wait()
+        self.app_check_runner.wait()
+        self.app_download_runner.wait()
         self.scan_controller.cancel()
         self.scan_controller.wait()
         self.realtime.stop()

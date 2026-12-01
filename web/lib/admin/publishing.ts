@@ -126,3 +126,59 @@ export function checkRelease(input: {
   if (input.notes.length > 1000) errors.push("Las notas superan los 1000 caracteres.");
   return errors;
 }
+
+// ---------------------------------------------------------------- manifiesto de release sign
+
+export interface ReleaseManifest {
+  version: string;
+  sha256: string;
+  size: number;
+  signature: string;
+}
+
+/** Lee el JSON que imprime `python main.py release sign`. */
+export function parseReleaseManifest(text: string): ReleaseManifest | { error: string } {
+  let data: unknown;
+  try {
+    const start = text.indexOf("{"); // el comando imprime texto antes del JSON
+    data = JSON.parse(start >= 0 ? text.slice(start) : text);
+  } catch {
+    return { error: "No es un JSON válido. Pega la salida completa de release sign." };
+  }
+  if (typeof data !== "object" || data === null) return { error: "El JSON está vacío." };
+  const m = data as Record<string, unknown>;
+  if (typeof m.version !== "string" || !parseVersion(m.version))
+    return { error: "Falta la versión (version) o no tiene el formato 1.2.3." };
+  if (typeof m.sha256 !== "string" || !SHA256.test(m.sha256))
+    return { error: "Falta el SHA-256 o no es válido (sha256)." };
+  if (!Number.isInteger(m.size) || (m.size as number) <= 0)
+    return { error: "Falta el tamaño (size)." };
+  if (typeof m.signature !== "string" || m.signature.trim() === "")
+    return { error: "Falta la firma (signature). Firma el instalador con release sign." };
+  return {
+    version: m.version.trim(),
+    sha256: m.sha256,
+    size: m.size as number,
+    signature: m.signature.trim(),
+  };
+}
+
+/** Comprueba que el instalador elegido es exactamente el que se firmó. */
+export function checkReleaseManifest(c: {
+  version: string;
+  fileSize: number;
+  fileSha256: string;
+  manifest: ReleaseManifest;
+}): string[] {
+  const errors: string[] = [];
+  if (c.manifest.version !== c.version.trim())
+    errors.push(`La firma es de la versión ${c.manifest.version}, no de la ${c.version.trim()}.`);
+  if (c.fileSize !== c.manifest.size)
+    errors.push("El tamaño del instalador no coincide con el firmado: ¿es otro archivo?");
+  if (c.fileSha256 !== c.manifest.sha256)
+    errors.push(
+      "El SHA-256 del instalador no coincide con el firmado: ¿es otro archivo? " +
+        "Si lo firmaste con SignPath después, vuelve a ejecutar release sign con el firmado.",
+    );
+  return errors;
+}

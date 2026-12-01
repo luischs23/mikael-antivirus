@@ -1,0 +1,35 @@
+﻿Antes de instalar: qué hace Mikael Antivirus en tu equipo
+=========================================================
+
+Mikael Antivirus es software libre (licencia GPL-3.0). El código fuente está en:
+https://github.com/luischs23/mikael-antivirus
+
+CAMBIOS QUE HACE EN EL SISTEMA
+------------------------------
+- Se instala solo para tu usuario, en %LOCALAPPDATA%\Programs\Mikael Antivirus.
+  Sus datos (historial, cuarentena, configuración) se guardan en
+  %LOCALAPPDATA%\MikaelAntivirus.
+- Inicio con Windows (opcional, lo eliges en el paso siguiente).
+- Protección de scripts AMSI (opcional): copia una DLL a Archivos de programa y la
+  registra en Windows. Pide permiso de administrador.
+- Registra un "puente" para la extensión de Chrome y Edge (solo para tu usuario).
+- Anti-ransomware: crea algunos archivos señuelo ocultos en Documentos, Escritorio e
+  Imágenes. Si un programa los modifica, Mikael lo detiene. Puedes desactivarlo en
+  Configuración; se borran al desinstalar.
+- La desinstalación (Configuración de Windows > Aplicaciones) quita todo lo anterior
+  y te pregunta si también quieres borrar tus datos.
+
+CONEXIONES A INTERNET
+---------------------
+Mikael analiza tus archivos EN TU EQUIPO: nunca envía archivos, rutas, nombres de
+archivo ni direcciones web visitadas.
+
+- Actualizaciones (activadas por defecto): cada pocas horas consulta en Google
+  Firebase si hay firmas nuevas o una versión nueva del programa, y las descarga.
+  Google, como cualquier servidor, ve la dirección IP desde la que se conecta.
+  Se desactivan en Configuración > Actualizaciones y privacidad.
+- Estadísticas anónimas (DESACTIVADAS por defecto): solo si las activas, se envía una
+  vez al día la versión de la app y de Windows, la versión de firmas y cuántos
+  escaneos y amenazas hubo en 7 días, junto a un identificador aleatorio.
+
+Política de privacidad completa: en la página web de Mikael Antivirus (Privacidad).

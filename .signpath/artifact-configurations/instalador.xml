@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath: configuración de artefacto "instalador" (slug: instalador).
+  Entrada: el ZIP que GitHub Actions crea con MikaelAntivirus-X.Y.Z.exe (Inno Setup),
+  creado DESPUÉS de firmar los ejecutables que contiene (configuración "programa").
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="MikaelAntivirus-*.exe" product-name="Mikael Antivirus" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

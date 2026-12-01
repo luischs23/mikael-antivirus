@@ -9,6 +9,23 @@ export const SITE = {
       : "http://localhost:3000"),
 } as const;
 
+/** Código fuente (licencia GPL-3.0-or-later). */
+export const SOURCE_URL = "https://github.com/luischs23/mikael-antivirus";
+export const LICENSE_NAME = "GPL-3.0-or-later";
+
+/**
+ * Firma de código gratuita de SignPath Foundation. Cámbialo a `true` SOLO cuando
+ * SignPath haya aprobado el proyecto y la versión publicada esté firmada: entonces la
+ * web muestra la frase que exigen ("Free code signing provided by SignPath.io...").
+ */
+export const CODE_SIGNING_ACTIVE = false;
+
+/** Enlaces legales del pie de página (en todas las páginas, como pide SignPath). */
+export const LEGAL_NAV = [
+  { href: "/privacidad", label: "Privacidad" },
+  { href: "/firma-de-codigo", label: "Code signing policy" },
+] as const;
+
 export const NAV = [
   { href: "/caracteristicas", label: "Características" },
   { href: "/descargar", label: "Descargar" },

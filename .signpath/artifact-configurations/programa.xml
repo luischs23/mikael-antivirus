@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath: configuración de artefacto "programa" (slug: programa).
+  Copia este contenido en SignPath (proyecto mikael-antivirus -> Artifact configurations).
+
+  Entrada: el ZIP que GitHub Actions crea con la carpeta build/dist/MikaelAntivirus.
+  Se firman SOLO los archivos compilados por este proyecto; las bibliotecas de terceros
+  (Python, Qt...) se quedan como están. product-name/product-version: SignPath Foundation
+  exige comprobar que coinciden con el proyecto y con la versión de esta compilación.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="MikaelAntivirus.exe" product-name="Mikael Antivirus" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="mikael-cli.exe" product-name="Mikael Antivirus" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="mikael-web-host.exe" product-name="Mikael Antivirus" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="_internal/amsi/x64/MikaelAmsi.dll" product-name="Mikael Antivirus" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="_internal/amsi/x86/MikaelAmsi.dll" product-name="Mikael Antivirus" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

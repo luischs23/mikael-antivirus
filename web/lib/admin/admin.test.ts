@@ -4,13 +4,20 @@ import { sha256OfFile } from "@/lib/admin/hashing";
 import {
   checkPackage,
   checkRelease,
+  checkReleaseManifest,
   compareVersions,
   installerFileName,
   packageFileName,
   parseManifest,
+  parseReleaseManifest,
   type PackageManifest,
+  type ReleaseManifest,
 } from "@/lib/admin/publishing";
-import { verifyPackageSignature } from "@/lib/admin/signature";
+import {
+  releaseMessage,
+  verifyPackageSignature,
+  verifyReleaseSignature,
+} from "@/lib/admin/signature";
 import { computeStats, type TelemetryReport } from "@/lib/admin/stats";
 
 // ------------------------------------------------------------------ hash por bloques
@@ -213,5 +220,67 @@ describe("computeStats", () => {
     const stats = computeStats([], now);
     expect(stats).toMatchObject({ activeInstalls: 0, scans7d: 0, versions: [] });
     expect(stats.daily).toHaveLength(30);
+  });
+});
+
+// ------------------------------------------------------------------ versiones firmadas
+
+describe("firma de versiones (mismo esquema que updater/app_updater.py)", () => {
+  // Generado con desktop/updater/app_updater.py: sign_release(clave, "1.2.0", "ab"*32, 123456).
+  // Clave solo de prueba (bytes 0..31): no es la clave del proyecto.
+  const publicKey = "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=";
+  const release = { version: "1.2.0", sha256: "ab".repeat(32), size: 123456 };
+  const signature =
+    "wlpEhYk4oDKrjfWQG8SOUJL1fa4L65QqrLBd4RdVOeN6Ch1PAkIIdy/HWcptj60oHdhI9vflmEjXPGfWs3BqCw==";
+
+  it("el mensaje firmado es el mismo que en Python", () => {
+    expect(releaseMessage("1.2.0", "ab".repeat(32), 123456)).toBe(
+      `mikael-release:v1\n1.2.0\n${"ab".repeat(32)}\n123456`,
+    );
+  });
+
+  it("acepta la firma real y rechaza cualquier cambio", async () => {
+    expect(await verifyReleaseSignature(publicKey, release, signature)).toBe("valid");
+    // Un instalador viejo no puede hacerse pasar por una versión nueva.
+    expect(await verifyReleaseSignature(publicKey, { ...release, version: "9.0.0" }, signature)).toBe(
+      "invalid",
+    );
+    expect(await verifyReleaseSignature(publicKey, { ...release, size: 1 }, signature)).toBe("invalid");
+    // Y la firma de un paquete de firmas no sirve para un instalador.
+    expect(await verifyPackageSignature(publicKey, release.sha256, signature)).toBe("invalid");
+  });
+});
+
+const RELEASE_OUTPUT = `✔ Versión 1.2.0 firmada: MikaelAntivirus-1.2.0.exe
+Pega este JSON en /admin → Versiones junto con el mismo archivo:
+{
+  "version": "1.2.0",
+  "sha256": "${"ab".repeat(32)}",
+  "size": 123456,
+  "signature": "c2ln"
+}`;
+
+describe("parseReleaseManifest / checkReleaseManifest", () => {
+  it("lee la salida completa de release sign", () => {
+    expect(parseReleaseManifest(RELEASE_OUTPUT)).toEqual({
+      version: "1.2.0",
+      sha256: "ab".repeat(32),
+      size: 123456,
+      signature: "c2ln",
+    });
+  });
+
+  it("rechaza manifiestos incompletos", () => {
+    expect(parseReleaseManifest("hola")).toHaveProperty("error");
+    expect(parseReleaseManifest(RELEASE_OUTPUT.replace('"c2ln"', '""'))).toHaveProperty("error");
+    expect(parseReleaseManifest(RELEASE_OUTPUT.replace('"1.2.0"', '"1.2"'))).toHaveProperty("error");
+  });
+
+  it("detecta que el archivo elegido no es el firmado", () => {
+    const manifest = parseReleaseManifest(RELEASE_OUTPUT) as ReleaseManifest;
+    const ok = { version: "1.2.0", fileSize: 123456, fileSha256: "ab".repeat(32), manifest };
+    expect(checkReleaseManifest(ok)).toEqual([]);
+    expect(checkReleaseManifest({ ...ok, fileSha256: "cd".repeat(32) })).toHaveLength(1);
+    expect(checkReleaseManifest({ ...ok, fileSize: 1, version: "1.3.0" })).toHaveLength(2);
   });
 });

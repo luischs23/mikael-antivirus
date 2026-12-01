@@ -27,6 +27,11 @@ con panel de administración (Next.js + Firebase). Monorepo.
 > de phishing y malware conocidos, aviso si un archivo se descargó de uno de ellos, y análisis
 > de correos (`.eml` y buzones de Thunderbird): adjuntos y enlaces engañosos.
 >
+> **Fase 16:** **código abierto y distribución**: licencia GPL-3.0, la app **se actualiza
+> sola** (instaladores con firma Ed25519 que se verifica antes de instalar,
+> `self-update` / `release sign`), compilación en GitHub Actions preparada para la firma
+> de código gratuita de SignPath, y política de privacidad en la web y en el instalador.
+>
 > Compilar el instalador: [desktop/build/README.md](desktop/build/README.md).
 > Instrucciones de la web: [web/README.md](web/README.md).
 >
@@ -630,3 +635,15 @@ omite si no has compilado la DLL (`.\native\amsi\build.ps1`).
 
 - Solo se usa el archivo de prueba estándar **EICAR** (inofensivo). Nunca malware real.
 - Las credenciales van en `.env` (ignorado por git); nunca en el código.
+
+## Licencia
+
+Mikael Antivirus es **software libre**: puedes usarlo, estudiarlo, modificarlo y compartirlo
+según la [GNU General Public License v3.0 o posterior](LICENSE). Si distribuyes una versión
+modificada, también debe ser libre y con la misma licencia.
+
+- Componentes de terceros y sus licencias: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+- Privacidad: [PRIVACY.md](PRIVACY.md)
+- Reportar vulnerabilidades: [SECURITY.md](SECURITY.md)
+- Contribuir: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Firma de código: [CODE_SIGNING.md](CODE_SIGNING.md)

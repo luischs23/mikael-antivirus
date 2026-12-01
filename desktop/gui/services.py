@@ -22,12 +22,15 @@ from database.preferences import Preferences, PreferencesStore
 from engine.history import History
 from engine.quarantine import QuarantineManager
 from engine.signatures import SignatureStore
+from updater.app_updater import AppUpdateStatus, RemoteRelease, is_installed_build
 from updater.signature_updater import UpdateResult
 from updater.telemetry import TelemetryReport, new_install_id, os_description
-from version import __version__
+from version import LICENSE_NAME, SOURCE_URL, __version__
 
 APP_NAME = "Mikael Antivirus"
 APP_VERSION = __version__  # única fuente: desktop/version.py
+APP_LICENSE = LICENSE_NAME
+APP_SOURCE_URL = SOURCE_URL
 
 
 class AppServices:
@@ -87,6 +90,19 @@ class AppServices:
         with contextlib.suppress(sqlite3.Error):
             self.conn.execute(f"DETACH DATABASE {PACKAGE_SCHEMA}")
         attach_active_package(self.conn, Path(self.base_settings.db_path))
+
+    @property
+    def can_install_app_updates(self) -> bool:
+        """Solo la app instalada se actualiza a sí misma (no la carpeta de desarrollo)."""
+        return self.updates_configured and is_installed_build()
+
+    def check_app_update(self) -> AppUpdateStatus:
+        """Consulta ``releases/latest`` (hilo de trabajo: hace una petición de red)."""
+        return factory.build_app_updater(self.base_settings, APP_VERSION).check()
+
+    def download_app_update(self, remote: RemoteRelease) -> Path:
+        """Descarga y verifica (SHA-256 + firma Ed25519) el instalador nuevo."""
+        return factory.build_app_updater(self.base_settings, APP_VERSION).download(remote)
 
     def run_signature_update(self, force: bool = False) -> UpdateResult:
         """Busca e instala firmas nuevas. Pensado para ejecutarse en un hilo de trabajo:

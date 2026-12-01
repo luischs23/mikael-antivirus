@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 import { ContactForm } from "@/components/ContactForm";
+import { SOURCE_URL } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Soporte",
@@ -34,9 +35,27 @@ const FAQ: { q: string; a: React.ReactNode }[] = [
     q: "¿Qué datos envía?",
     a: (
       <>
-        Ninguno, salvo que actives las estadísticas anónimas en Configuración. Si lo haces, una
-        vez al día envía la versión de la app y de Windows y cuántos escaneos y amenazas hubo en
-        la semana. Nunca nombres de archivo, rutas ni datos personales.
+        Tus archivos, rutas y datos personales nunca salen de tu equipo. Para buscar
+        actualizaciones, la app consulta a Firebase sin enviar datos tuyos (se puede desactivar).
+        Si activas las estadísticas anónimas, una vez al día envía la versión de la app y de
+        Windows y cuántos escaneos y amenazas hubo en la semana. Todos los detalles están en la{" "}
+        <Link href="/privacidad" className="prose-link">
+          política de privacidad
+        </Link>
+        .
+      </>
+    ),
+  },
+  {
+    q: "¿Es código abierto?",
+    a: (
+      <>
+        Sí. Mikael Antivirus es software libre con licencia GPL-3.0: cualquiera puede revisar
+        exactamente qué hace en tu equipo. El{" "}
+        <a href={SOURCE_URL} className="prose-link">
+          código fuente está en GitHub
+        </a>
+        .
       </>
     ),
   },

@@ -11,12 +11,20 @@ import {
   type PublishedRelease,
 } from "@/lib/admin/firebase-admin";
 import { sha256OfFile } from "@/lib/admin/hashing";
-import { checkRelease, installerFileName } from "@/lib/admin/publishing";
+import {
+  checkRelease,
+  checkReleaseManifest,
+  installerFileName,
+  parseReleaseManifest,
+  type ReleaseManifest,
+} from "@/lib/admin/publishing";
+import { verifyReleaseSignature, type SignatureCheck } from "@/lib/admin/signature";
 import { formatBytes } from "@/lib/format";
+
+const PUBLIC_KEY = process.env.NEXT_PUBLIC_UPDATE_PUBLIC_KEY ?? "";
 
 type Step =
   | { kind: "idle" }
-  | { kind: "hashing"; progress: number }
   | { kind: "uploading"; progress: number }
   | { kind: "done"; version: string }
   | { kind: "error"; message: string };
@@ -27,9 +35,14 @@ export function ReleasesPanel() {
     history: PublishedRelease[];
   } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [version, setVersion] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [hashProgress, setHashProgress] = useState(0);
+  const [fileSha, setFileSha] = useState<string | null>(null);
+  const [manifestText, setManifestText] = useState("");
   const [notes, setNotes] = useState("");
+  // Resultado de la verificación junto con la firma a la que corresponde: así nunca se
+  // muestra el resultado de una firma anterior.
+  const [checked, setChecked] = useState<{ key: string; result: SignatureCheck } | null>(null);
   const [step, setStep] = useState<Step>({ kind: "idle" });
   const id = useId();
 
@@ -52,26 +65,81 @@ export function ReleasesPanel() {
     };
   }, []);
 
-  const errors =
-    file && releases
-      ? checkRelease({
-          version,
-          fileName: file.name,
+  async function chooseFile(next: File | null) {
+    setFile(next);
+    setFileSha(null);
+    setStep({ kind: "idle" });
+    if (!next) return;
+    setHashProgress(0);
+    setFileSha(await sha256OfFile(next, setHashProgress));
+  }
+
+  const parsed = manifestText.trim() ? parseReleaseManifest(manifestText) : null;
+  const manifest: ReleaseManifest | null = parsed && !("error" in parsed) ? parsed : null;
+
+  // Verificar la firma en cuanto hay manifiesto (si se configuró la clave pública).
+  const signatureKey =
+    manifest && PUBLIC_KEY
+      ? JSON.stringify([manifest.version, manifest.sha256, manifest.size, manifest.signature])
+      : null;
+  useEffect(() => {
+    if (!signatureKey) return;
+    const [version, sha256, size, sig] = JSON.parse(signatureKey) as [string, string, number, string];
+    let cancelled = false;
+    verifyReleaseSignature(PUBLIC_KEY, { version, sha256, size }, sig).then((result) => {
+      if (!cancelled) setChecked({ key: signatureKey, result });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [signatureKey]);
+  const signature: SignatureCheck | null =
+    signatureKey && checked?.key === signatureKey ? checked.result : null;
+
+  const errors: string[] = [];
+  if (file && manifest && releases) {
+    errors.push(
+      ...checkRelease({
+        version: manifest.version,
+        fileName: file.name,
+        fileSize: file.size,
+        notes,
+        currentVersion: releases.latest?.version ?? null,
+      }),
+    );
+    if (fileSha)
+      errors.push(
+        ...checkReleaseManifest({
+          version: manifest.version,
           fileSize: file.size,
-          notes,
-          currentVersion: releases.latest?.version ?? null,
-        })
-      : [];
-  const busy = step.kind === "hashing" || step.kind === "uploading";
-  const ready = file !== null && releases !== null && version.trim() !== "" && errors.length === 0 && !busy;
+          fileSha256: fileSha,
+          manifest,
+        }),
+      );
+  }
+  if (signature === "invalid") {
+    errors.push("La firma digital no es válida para este instalador: la app lo rechazaría.");
+  }
+  const busy = step.kind === "uploading";
+  const ready =
+    file !== null &&
+    fileSha !== null &&
+    manifest !== null &&
+    releases !== null &&
+    errors.length === 0 &&
+    (signature !== null || !PUBLIC_KEY) && // esperar a que termine la verificación
+    !busy;
 
   async function publish() {
-    if (!ready || !file) return;
-    const v = version.trim();
-    if (!window.confirm(`¿Publicar Mikael Antivirus ${v}? Aparecerá en la página de descarga.`)) return;
+    if (!ready || !file || !manifest) return;
+    const v = manifest.version;
+    if (
+      !window.confirm(
+        `¿Publicar Mikael Antivirus ${v}? Aparecerá en la página de descarga y las apps instaladas se ofrecerán a actualizarse.`,
+      )
+    )
+      return;
     try {
-      setStep({ kind: "hashing", progress: 0 });
-      const sha256 = await sha256OfFile(file, (progress) => setStep({ kind: "hashing", progress }));
       setStep({ kind: "uploading", progress: 0 });
       const url = await uploadFile(
         `installers/${installerFileName(v)}`,
@@ -79,10 +147,18 @@ export function ReleasesPanel() {
         "application/vnd.microsoft.portable-executable",
         (progress) => setStep({ kind: "uploading", progress }),
       );
-      await publishRelease({ version: v, url, sha256, size: file.size, notes });
+      await publishRelease({
+        version: v,
+        url,
+        sha256: manifest.sha256,
+        size: manifest.size,
+        notes,
+        signature: manifest.signature,
+      });
       setStep({ kind: "done", version: v });
-      setVersion("");
       setFile(null);
+      setFileSha(null);
+      setManifestText("");
       setNotes("");
       await load();
     } catch (error) {
@@ -121,42 +197,66 @@ export function ReleasesPanel() {
 
       <Section
         title="Publicar una versión nueva"
-        description="El instalador se sube a Storage y la página de descarga lo muestra en alrededor de un minuto."
+        description="El instalador se sube a Storage. La página de descarga lo muestra en alrededor de un minuto y las apps instaladas ofrecen actualizarse."
       >
         <Panel className="space-y-6">
-          <div className="grid gap-6 sm:grid-cols-[12rem_1fr]">
-            <Field label="Versión" htmlFor={`${id}-version`} hint="Formato 1.2.3">
-              <input
-                id={`${id}-version`}
-                value={version}
-                onChange={(e) => setVersion(e.target.value)}
-                placeholder={latest ? `mayor que ${latest.version}` : "0.1.0"}
-                className={`${inputClass} font-mono`}
-              />
-            </Field>
-            <Field label="Instalador (.exe)" htmlFor={`${id}-file`}>
-              <input
-                id={`${id}-file`}
-                type="file"
-                accept=".exe"
-                onChange={(e) => {
-                  setFile(e.target.files?.[0] ?? null);
-                  setStep({ kind: "idle" });
-                }}
-                className="block w-full text-sm file:mr-4 file:rounded-md file:border file:border-line file:bg-paper file:px-3 file:py-1.5 file:font-semibold"
-              />
-            </Field>
-          </div>
-          {file && (
+          <Field
+            label="1. Instalador (.exe)"
+            htmlFor={`${id}-file`}
+            hint="El definitivo: si lo firmó SignPath, el ya firmado."
+          >
+            <input
+              id={`${id}-file`}
+              type="file"
+              accept=".exe"
+              onChange={(e) => chooseFile(e.target.files?.[0] ?? null)}
+              className="block w-full text-sm file:mr-4 file:rounded-md file:border file:border-line file:bg-paper file:px-3 file:py-1.5 file:font-semibold"
+            />
+          </Field>
+          {file && !fileSha && <Progress label="Calculando SHA-256" value={hashProgress} />}
+          {file && fileSha && (
             <p className="text-sm text-ink-soft">
-              {file.name}, {formatBytes(file.size)}. Se publicará como{" "}
-              <code className="font-mono text-ink">
-                {installerFileName(version.trim() || "X.Y.Z")}
-              </code>
-              .
+              {file.name}, {formatBytes(file.size)}. SHA-256:{" "}
+              <code className="font-mono break-all text-ink">{fileSha}</code>
             </p>
           )}
-          <Field label="Notas de la versión (opcional)" htmlFor={`${id}-notes`}>
+
+          <Field
+            label="2. Salida de release sign"
+            htmlFor={`${id}-manifest`}
+            hint="python main.py release sign <instalador> --sign-key <clave privada>. Pega todo lo que imprimió."
+          >
+            <textarea
+              id={`${id}-manifest`}
+              rows={6}
+              value={manifestText}
+              onChange={(e) => setManifestText(e.target.value)}
+              spellCheck={false}
+              className={`${inputClass} font-mono text-sm`}
+            />
+          </Field>
+          {parsed && "error" in parsed && <Alert kind="error">{parsed.error}</Alert>}
+          {manifest && (
+            <p className="text-sm text-ink-soft">
+              Versión <strong className="text-ink">{manifest.version}</strong>, se publicará como{" "}
+              <code className="font-mono text-ink">{installerFileName(manifest.version)}</code>.{" "}
+              {!PUBLIC_KEY
+                ? "Configura NEXT_PUBLIC_UPDATE_PUBLIC_KEY para verificar la firma aquí; la app la verificará igualmente."
+                : signature === "valid"
+                  ? "Firma digital verificada."
+                  : signature === "unsupported"
+                    ? "Este navegador no puede verificar la firma; la app la verificará al actualizarse."
+                    : signature === null
+                      ? "Verificando la firma…"
+                      : ""}
+            </p>
+          )}
+
+          <Field
+            label="3. Notas de la versión (opcional)"
+            htmlFor={`${id}-notes`}
+            hint="Las ve el usuario al actualizar."
+          >
             <textarea
               id={`${id}-notes`}
               rows={3}
@@ -176,7 +276,6 @@ export function ReleasesPanel() {
               </ul>
             </Alert>
           )}
-          {step.kind === "hashing" && <Progress label="Calculando SHA-256" value={step.progress} />}
           {step.kind === "uploading" && <Progress label="Subiendo a Storage" value={step.progress} />}
           {step.kind === "done" && (
             <Alert kind="ok">Publicada la versión {step.version}. La página de descarga ya la muestra.</Alert>

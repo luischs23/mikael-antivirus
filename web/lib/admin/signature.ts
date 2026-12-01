@@ -15,9 +15,9 @@ function fromBase64(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-export async function verifyPackageSignature(
+async function verifyEd25519(
   publicKeyBase64: string,
-  sha256Hex: string,
+  message: string,
   signatureBase64: string,
 ): Promise<SignatureCheck> {
   let key: CryptoKey;
@@ -40,10 +40,39 @@ export async function verifyPackageSignature(
       { name: "Ed25519" },
       key,
       fromBase64(signatureBase64),
-      new TextEncoder().encode(sha256Hex),
+      new TextEncoder().encode(message),
     );
     return ok ? "valid" : "invalid";
   } catch {
     return "invalid"; // firma que no es base64 o con longitud incorrecta
   }
+}
+
+export function verifyPackageSignature(
+  publicKeyBase64: string,
+  sha256Hex: string,
+  signatureBase64: string,
+): Promise<SignatureCheck> {
+  return verifyEd25519(publicKeyBase64, sha256Hex, signatureBase64);
+}
+
+/**
+ * Texto que firma `python main.py release sign` (desktop/updater/app_updater.py,
+ * `release_message`). Cubre versión, SHA-256 y tamaño: así nadie puede publicar un
+ * instalador viejo con un número de versión nuevo.
+ */
+export function releaseMessage(version: string, sha256Hex: string, size: number): string {
+  return `mikael-release:v1\n${version}\n${sha256Hex}\n${size}`;
+}
+
+export function verifyReleaseSignature(
+  publicKeyBase64: string,
+  release: { version: string; sha256: string; size: number },
+  signatureBase64: string,
+): Promise<SignatureCheck> {
+  return verifyEd25519(
+    publicKeyBase64,
+    releaseMessage(release.version, release.sha256, release.size),
+    signatureBase64,
+  );
 }

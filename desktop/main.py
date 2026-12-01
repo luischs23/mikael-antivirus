@@ -81,6 +81,13 @@ from protection.process_monitor import terminate_process
 from protection.ransomware import THREAT_NAME as RANSOMWARE_THREAT
 from protection.ransomware import can_quarantine, resume_process
 from protection.realtime import RealtimeProtection, process_name
+from updater.app_updater import (
+    MAX_INSTALLER_BYTES,
+    is_installed_build,
+    launch_installer,
+    parse_version,
+    sign_release,
+)
 from updater.feeds import (
     FeedError,
     FeedResult,
@@ -99,8 +106,10 @@ from updater.package import (
     build_package,
     generate_keypair,
     load_private_key,
+    sha256_of_file,
 )
 from updater.signature_updater import UpdateError
+from version import __version__
 
 if TYPE_CHECKING:
     from engine.ml.model import MlModel
@@ -148,6 +157,10 @@ web_app = typer.Typer(
 app.add_typer(web_app, name="web")
 email_app = typer.Typer(help="Analizar correos (.eml) y buzones de Thunderbird.")
 app.add_typer(email_app, name="email")
+release_app = typer.Typer(
+    help="Publicar versiones del programa (para el administrador).", no_args_is_help=True
+)
+app.add_typer(release_app, name="release")
 
 MlModelOption = Annotated[
     Path | None,
@@ -1150,6 +1163,82 @@ def update(
         raise typer.Exit(EXIT_ERROR) from exc
     finally:
         conn.close()
+
+
+@app.command("self-update")
+def self_update(
+    ctx: typer.Context,
+    install: Annotated[
+        bool,
+        typer.Option("--install", help="Descargar, verificar y ejecutar el instalador nuevo."),
+    ] = False,
+) -> None:
+    """Busca una versión nueva del PROGRAMA (las firmas se actualizan con 'update')."""
+    settings = _ctx(ctx).settings
+    try:
+        updater = factory.build_app_updater(settings, __version__)
+        status = updater.check()
+        console.print(f"Versión instalada: [bold]{__version__}[/bold]")
+        if status.remote is None:
+            console.print("No hay versiones publicadas.")
+            return
+        console.print(f"Versión publicada: [bold]{status.remote.version}[/bold]")
+        if not status.update_available:
+            console.print("[green]El programa está al día.[/green]")
+            return
+        console.print("[yellow]Hay una versión nueva del programa.[/yellow]")
+        if not install:
+            console.print("Instálala con: mikael-cli self-update --install")
+            return
+        if not is_installed_build():
+            err_console.print(
+                "[red]Error:[/red] esta copia se ejecuta desde el código fuente; "
+                "solo la app instalada se actualiza a sí misma."
+            )
+            raise typer.Exit(EXIT_ERROR)
+        installer = updater.download(status.remote)
+        console.print(f"[green]✔ Instalador verificado:[/green] {installer}")
+        launch_installer(installer)
+        console.print("Instalando… La app se cerrará y volverá a abrirse sola.")
+    except UpdateError as exc:
+        err_console.print(f"[red]Error ({exc.kind.value}):[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+
+
+@release_app.command("sign")
+def release_sign(
+    installer: Annotated[
+        Path, typer.Argument(exists=True, dir_okay=False, help="Instalador .exe a publicar.")
+    ],
+    sign_key: Annotated[
+        Path, typer.Option("--sign-key", exists=True, dir_okay=False, help="Clave privada Ed25519.")
+    ],
+    version: Annotated[
+        str, typer.Option("--version", help="Versión del instalador (por defecto, version.py).")
+    ] = __version__,
+) -> None:
+    """Firma un instalador para publicarlo desde /admin → Versiones (lo usa el administrador).
+
+    Firma el instalador DEFINITIVO: si después se firma con Authenticode (SignPath),
+    su SHA-256 cambia y hay que volver a ejecutar este comando con el archivo firmado.
+    """
+    try:
+        parse_version(version)
+        key = load_private_key(sign_key)
+    except (ValueError, PackageError) as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(EXIT_ERROR) from exc
+    sha256 = sha256_of_file(installer)
+    size = installer.stat().st_size
+    if size > MAX_INSTALLER_BYTES:
+        err_console.print("[red]Error:[/red] el instalador supera los 300 MB.")
+        raise typer.Exit(EXIT_ERROR)
+    signature = sign_release(key, version, sha256, size)
+    console.print(f"[green]✔ Versión {version} firmada:[/green] {installer.name}")
+    console.print("Pega este JSON en /admin → Versiones junto con el mismo archivo:")
+    console.print_json(
+        json.dumps({"version": version, "sha256": sha256, "size": size, "signature": signature})
+    )
 
 
 @signatures_app.command("keygen")

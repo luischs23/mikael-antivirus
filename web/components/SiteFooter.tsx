@@ -1,7 +1,7 @@
 import Link from "next/link";
 
 import { Shield } from "@/components/Shield";
-import { NAV } from "@/lib/site";
+import { LEGAL_NAV, LICENSE_NAME, NAV, SOURCE_URL } from "@/lib/site";
 
 export function SiteFooter() {
   return (
@@ -16,17 +16,33 @@ export function SiteFooter() {
             Antivirus para Windows hecho en Python. Analiza tus archivos en tu equipo, sin enviarlos
             a ningún servidor.
           </p>
+          <p className="mt-3 text-sm text-ink-soft">
+            Software libre con licencia {LICENSE_NAME}.{" "}
+            <a href={SOURCE_URL} className="prose-link">
+              Código fuente en GitHub
+            </a>
+            .
+          </p>
         </div>
-        <nav aria-label="Pie de página" className="flex flex-wrap gap-x-7 gap-y-2 text-sm">
-          <Link href="/" className="text-ink-soft hover:text-ink">
-            Inicio
-          </Link>
-          {NAV.map((item) => (
-            <Link key={item.href} href={item.href} className="text-ink-soft hover:text-ink">
-              {item.label}
+        <div className="flex flex-col gap-4 text-sm">
+          <nav aria-label="Pie de página" className="flex flex-wrap gap-x-7 gap-y-2">
+            <Link href="/" className="text-ink-soft hover:text-ink">
+              Inicio
             </Link>
-          ))}
-        </nav>
+            {NAV.map((item) => (
+              <Link key={item.href} href={item.href} className="text-ink-soft hover:text-ink">
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+          <nav aria-label="Información legal" className="flex flex-wrap gap-x-7 gap-y-2">
+            {LEGAL_NAV.map((item) => (
+              <Link key={item.href} href={item.href} className="text-ink-soft hover:text-ink">
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+        </div>
       </div>
     </footer>
   );

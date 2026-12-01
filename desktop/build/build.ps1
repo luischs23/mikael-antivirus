@@ -15,10 +15,13 @@
   cd desktop
   .\build\build.ps1
   .\build\build.ps1 -SkipTests        # más rápido, para pruebas locales
+  .\build\build.ps1 -SkipInstaller    # solo los ejecutables (GitHub Actions, antes de firmarlos)
+  .\build\build.ps1 -InstallerOnly    # solo el instalador, con los ejecutables ya firmados
 #>
 param(
     [switch]$SkipTests,
-    [switch]$SkipInstaller
+    [switch]$SkipInstaller,
+    [switch]$InstallerOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,6 +48,15 @@ Push-Location $Desktop
 try {
     $Version = (& $Python -c "from version import __version__; print(__version__)").Trim()
     Write-Host "Mikael Antivirus $Version" -ForegroundColor Green
+
+    if ($InstallerOnly) {
+        # Los ejecutables ya existen (y quizá ya están firmados): no se vuelven a compilar.
+        if (-not (Test-Path "$App\MikaelAntivirus.exe")) { throw "Falta ${App}: compila antes sin -InstallerOnly." }
+        if (-not (Test-Path "build\generated\mikael.ico")) {
+            Invoke-Tool "prepare.py" { & $Python build\prepare.py }
+        }
+    }
+    else {
 
     # Primero el C++: así las pruebas de la DLL (tests/test_amsi_native.py) usan la recién compilada.
     Step "Compilando el proveedor AMSI (C++)"
@@ -84,6 +96,8 @@ try {
         Remove-Item Env:MIKAEL_DATA_DIR, Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
         if (Test-Path $TestData) { Remove-Item $TestData -Recurse -Force }
     }
+
+    }  # fin de: if (-not $InstallerOnly)
 
     if ($SkipInstaller) { Write-Host "`nListo (sin instalador): $App"; return }
 

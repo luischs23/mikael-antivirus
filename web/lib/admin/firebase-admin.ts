@@ -148,12 +148,14 @@ export async function publishRelease(release: {
   sha256: string;
   size: number;
   notes: string;
+  signature: string;
 }) {
   const data: Record<string, unknown> = {
     version: release.version,
     url: release.url,
     sha256: release.sha256,
     size: release.size,
+    signature: release.signature,
     published_at: serverTimestamp(),
   };
   if (release.notes.trim()) data.notes = release.notes.trim();

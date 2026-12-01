@@ -56,13 +56,28 @@ if (-not $Version) {
     } else { "0.0.0" }
 }
 
+# Generador de CMake según el Visual Studio instalado. GitHub Actions actualiza sus
+# servidores a versiones nuevas (p. ej. 2026), así que no se fija una versión concreta.
+function Find-VsGenerator {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path $vswhere)) { throw "No se encontró Visual Studio (falta vswhere.exe)." }
+    $version = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
+    if (-not $version) { throw "No se encontró Visual Studio con 'Desarrollo para el escritorio con C++'." }
+    $major = [int]($version.Split(".")[0])
+    $years = @{ 16 = "2019"; 17 = "2022"; 18 = "2026" }
+    if (-not $years.ContainsKey($major)) { throw "Versión de Visual Studio no reconocida: $version" }
+    return "Visual Studio $major $($years[$major])"
+}
+
 $CMake = Find-CMake
+$Generator = Find-VsGenerator
+Write-Host "Usando $Generator"
 foreach ($a in $Arch) {
     $platform = if ($a -eq "x86") { "Win32" } else { "x64" }
     $build = Join-Path $Root "out\build-$a"
     Write-Host "`n==> MikaelAmsi.dll ($a, versión $Version)" -ForegroundColor Cyan
     Invoke-Tool "CMake (configurar $a)" {
-        & $CMake -S $Root -B $build -G "Visual Studio 17 2022" -A $platform "-DMIKAEL_VERSION=$Version"
+        & $CMake -S $Root -B $build -G $Generator -A $platform "-DMIKAEL_VERSION=$Version"
     }
     Invoke-Tool "CMake (compilar $a)" { & $CMake --build $build --config Release -- /nologo /verbosity:minimal }
     $dest = Join-Path $Root "out\$a"

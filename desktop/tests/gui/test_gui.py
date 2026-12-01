@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -309,6 +310,8 @@ def test_cli_has_gui_command() -> None:
 
     result = CliRunner().invoke(app, ["gui", "--help"])
     assert result.exit_code == 0
-    assert "--minimized" in result.output
+    # En GitHub Actions, Rich colorea la ayuda: los códigos ANSI parten "--minimized".
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "--minimized" in plain
     assert os.environ["QT_QPA_PLATFORM"] == "offscreen"
     assert Qt.AlignmentFlag.AlignLeft  # Qt importado correctamente

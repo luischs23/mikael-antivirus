@@ -32,6 +32,8 @@ class Preferences:
     auto_quarantine: bool = True
     # Avisar si se conecta un dispositivo nuevo a la red (lectura pasiva de la tabla ARP).
     watch_network_devices: bool = True
+    # Avisar cuando un programa empiece a usar la cámara o el micrófono (Fase 20).
+    watch_camera: bool = True
     notifications: bool = True
     # Modo no molestar: guardar los avisos leves durante juegos o pantalla completa.
     quiet_mode: bool = True

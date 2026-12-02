@@ -20,6 +20,10 @@ web (sección Privacidad) y en el instalador, antes de instalar.
   5 primeros caracteres de su huella SHA-1 (de 40), que comparten cientos de contraseñas
   distintas; la comparación se hace en tu equipo y la contraseña no se guarda en ningún
   sitio.
+- Nada de la pantalla **Privacidad**: qué programas usaron la cámara o el micrófono se lee
+  del registro de tu Windows, y la búsqueda de datos sensibles en tus documentos se hace
+  en tu equipo. Los datos encontrados (tarjetas, cédulas, contraseñas…) no se guardan ni
+  se muestran completos.
 
 ## Aplicación de escritorio
 

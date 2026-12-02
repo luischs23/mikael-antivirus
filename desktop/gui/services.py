@@ -30,6 +30,8 @@ from engine.signatures import SignatureStore
 from gui.quarantine_sources import CombinedQuarantine, QuarantineStore
 from network.devices import DeviceStore
 from network.inspector import DeviceCheck, NetworkInspector, NetworkReport
+from privacy import devices as privacy_devices
+from privacy import sensitive
 from service.client import ServiceClient
 from service.paths import PIPE_NAME
 from service.protocol import ServiceError, apply_protection_config, protection_config
@@ -289,6 +291,22 @@ class AppServices:
             progress=progress,
             should_stop=should_stop,
         )
+
+    # ---------------------------------------------------------------- privacidad
+
+    def camera_access(self) -> list[privacy_devices.AppAccess]:
+        """Programas que usan o usaron la cámara y el micrófono (lectura del registro)."""
+        return privacy_devices.read_access()
+
+    def scan_sensitive(
+        self,
+        paths: list[Path] | None = None,
+        progress: sensitive.Progress | None = None,
+        should_stop: sensitive.StopCheck | None = None,
+    ) -> list[sensitive.Finding]:
+        """Busca datos sensibles en documentos (hilo de trabajo)."""
+        targets = paths or sensitive.default_folders()
+        return sensitive.scan([p for p in targets if p.exists()], progress, should_stop)
 
     def check_password(self, password: str) -> int:
         """Veces que aparece en filtraciones (hilo de trabajo: consulta Internet)."""

@@ -35,6 +35,7 @@ from gui.tray import TrayIcon
 from gui.views.dashboard_view import DashboardView
 from gui.views.history_view import HistoryView
 from gui.views.network_view import NetworkView
+from gui.views.privacy_view import PrivacyView
 from gui.views.quarantine_view import QuarantineView
 from gui.views.scan_view import ScanView
 from gui.views.settings_view import SettingsView
@@ -46,6 +47,7 @@ from gui.workers.service_backend import ServiceProtection
 from gui.workers.task_runner import TaskRunner
 from network.devices import Device
 from network.inspector import DeviceCheck, NetworkReport
+from privacy.devices import AccessWatcher, AppAccess
 from protection.handler import ThreatAction, ThreatEvent, ThreatSource
 from protection.ransomware import GuardError
 from service.protocol import ServiceError
@@ -57,6 +59,7 @@ from updater.telemetry import send_report
 logger = logging.getLogger(__name__)
 
 DEVICE_WATCH_INTERVAL_MS = 5 * 60 * 1000  # leer la tabla ARP tarda milisegundos
+CAMERA_WATCH_INTERVAL_MS = 5 * 1000  # leer el registro tarda milisegundos
 QUIET_CHECK_INTERVAL_MS = 30 * 1000  # cada cuánto se mira si terminó la pantalla completa
 
 PAGES = (
@@ -65,6 +68,7 @@ PAGES = (
     ("quarantine", "Cuarentena"),
     ("history", "Historial"),
     ("network", "Red"),
+    ("privacy", "Privacidad"),
     ("tools", "Herramientas"),
     ("settings", "Configuración"),
 )
@@ -108,6 +112,11 @@ class MainWindow(QMainWindow):
         self.settings_view = SettingsView(services)
         self.network_view = NetworkView(services)
         self.tools_view = ToolsView(services)
+        self.privacy_view = PrivacyView(services)
+        # Aviso cuando un programa empieza a usar la cámara o el micrófono (Fase 20).
+        self.camera_watcher = AccessWatcher()
+        self.camera_timer = QTimer(self)
+        self.camera_timer.timeout.connect(self.watch_camera)
         # Modo no molestar: los avisos leves se guardan mientras el usuario juega o ve algo
         # a pantalla completa. ``is_busy`` se puede sustituir en las pruebas.
         self.is_busy: Callable[[], bool] = user_is_busy
@@ -126,6 +135,7 @@ class MainWindow(QMainWindow):
             "quarantine": self.quarantine_view,
             "history": self.history_view,
             "network": self.network_view,
+            "privacy": self.privacy_view,
             "tools": self.tools_view,
             "settings": self.settings_view,
         }
@@ -365,6 +375,7 @@ class MainWindow(QMainWindow):
         self.realtime.restart()  # aplica umbral, exclusiones, procesos...
         if self._background_started:
             self.update_device_watch()  # encender o apagar la vigilancia de la red
+            self.update_camera_watch()
 
     def _push_service_config(self, prefs: Preferences) -> None:
         """La configuración de la protección la guarda el servicio. Si se reduce, Windows
@@ -467,6 +478,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(first_check_delay_ms, self.maybe_send_telemetry)
         self._background_started = True
         self.update_device_watch()
+        self.update_camera_watch()
         QTimer.singleShot(first_check_delay_ms, self.watch_network_devices)
 
     @Slot()
@@ -530,6 +542,41 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def _on_devices_checked(self, check: DeviceCheck) -> None:
         self._notify_new_devices(check.new_devices)
+
+    # ------------------------------------------------------------------ cámara y micrófono
+
+    def update_camera_watch(self) -> None:
+        """Enciende o apaga la vigilancia de la cámara según la preferencia."""
+        if self.services.preferences.watch_camera:
+            if not self.camera_timer.isActive():
+                self.watch_camera()  # punto de partida: lo que ya se usó no se avisa
+                self.camera_timer.start(CAMERA_WATCH_INTERVAL_MS)
+        else:
+            self.camera_timer.stop()
+
+    @Slot()
+    def watch_camera(self) -> list[AppAccess]:
+        if not self.services.preferences.watch_camera:
+            return []
+        try:
+            accesses = self.services.camera_access()
+        except OSError as exc:
+            logger.info("No se pudo leer quién usa la cámara: %s", exc)
+            return []
+        new = self.camera_watcher.check(accesses)
+        for access in new:
+            suspicious = access.suspicious()
+            what = "la cámara" if access.device == "webcam" else "el micrófono"
+            advice = (
+                "¡Ojo! Se ejecuta desde una carpeta sospechosa."
+                if suspicious
+                else "Si no lo estás usando tú, revísalo en la pantalla Privacidad."
+            )
+            where = f"\n{access.path}" if access.path else ""
+            self.notify(f"{access.name} está usando {what}", advice + where, critical=suspicious)
+        if new and self.current_page() == "privacy":
+            self.privacy_view.show_accesses(accesses)
+        return new
 
     # ------------------------------------------------------------------ versión nueva del programa
 
@@ -628,7 +675,9 @@ class MainWindow(QMainWindow):
         self.device_watch_timer.stop()
         self.device_watch_runner.wait()
         self.quiet_timer.stop()
+        self.camera_timer.stop()
         self.tools_view.shutdown()
+        self.privacy_view.shutdown()
         self.scan_controller.cancel()
         self.scan_controller.wait()
         self.realtime.shutdown()  # con servicio, la protección SIGUE (solo se cierra la app)

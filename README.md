@@ -45,6 +45,11 @@ con panel de administración (Next.js + Firebase). Monorepo.
 > un administrador puede detenerla o debilitarla, se reinicia sola si se cae y la app avisa
 > si alguien la detiene (`service install/status/pause/resume`).
 >
+> **Fase 20:** **privacidad**: qué programas usan la cámara y el micrófono (con aviso en
+> cuanto uno empieza, más fuerte si está en una carpeta sospechosa) y búsqueda de
+> documentos con tarjetas, cédulas, cuentas, contraseñas o claves privadas, mostrados
+> siempre ocultos (`privacy devices/scan`).
+>
 > Compilar el instalador: [desktop/build/README.md](desktop/build/README.md).
 > Instrucciones de la web: [web/README.md](web/README.md).
 >
@@ -536,6 +541,33 @@ python main.py service pause         # como administrador
 python main.py service run           # probarlo en una consola, sin instalarlo
 python main.py service quarantine list
 ```
+
+### Privacidad (Fase 20)
+
+Pantalla **Privacidad** de la app, o `python main.py privacy ...`.
+
+**Cámara y micrófono** (`privacy devices`): Windows anota en el registro de cada usuario
+qué programa usó la cámara o el micrófono y cuándo
+(`HKCU\...\CapabilityAccessManager\ConsentStore\webcam|microphone`, valores
+`LastUsedTimeStart`/`LastUsedTimeStop`). Si empezó y no ha parado, está en uso ahora.
+Con la app abierta se revisa cada 5 s y se avisa **una vez por cada uso nuevo**; el aviso
+es grave si el programa está en Temp, Descargas, Escritorio o Público (donde no se
+instalan programas). Se desactiva en Configuración → Protección. Solo se lee: bloquear la
+cámara de verdad exigiría un controlador del núcleo.
+
+**Documentos con datos sensibles** (`privacy scan [carpetas]`): busca en Documentos,
+Escritorio y Descargas (texto, `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`; los PDF no):
+
+| Dato | Cómo se evita confundirlo con otro número |
+|---|---|
+| Tarjeta | 13–19 cifras que cumplen el algoritmo de Luhn y empiezan como una tarjeta |
+| Cédula / documento | Solo si va precedido de "cédula", "C.C.", "documento de identidad", "NIT"… |
+| Cuenta bancaria | Solo tras "cuenta de ahorros", "cuenta corriente", "número de cuenta"… |
+| Contraseña escrita | "contraseña: …", "password = …" |
+| Clave privada | El bloque `-----BEGIN … PRIVATE KEY-----` |
+
+Los datos **nunca** se guardan ni se muestran completos (`•••• 1111`). Desde la pantalla
+se abre la carpeta o se destruye el archivo con el destructor de la Fase 18.
 
 ### Actualización de firmas (Firebase)
 

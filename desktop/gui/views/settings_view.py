@@ -115,6 +115,14 @@ class SettingsView(QWidget):
             "Avisa una sola vez por dispositivo."
         )
         form.addRow(self.network_watch_check)
+        self.camera_check = QCheckBox(
+            "Avisarme cuando un programa empiece a usar la cámara o el micrófono"
+        )
+        self.camera_check.setToolTip(
+            "Mikael mira cada pocos segundos lo que Windows anota sobre la cámara y el "
+            "micrófono. El aviso es grave si el programa está en una carpeta sospechosa."
+        )
+        form.addRow(self.camera_check)
         form.addRow(self.auto_quarantine_check)
         layout.addWidget(protection)
 
@@ -242,6 +250,7 @@ class SettingsView(QWidget):
         self.scripts_check.setChecked(prefs.scan_scripts)
         self.ransomware_check.setChecked(prefs.ransomware_protection)
         self.network_watch_check.setChecked(prefs.watch_network_devices)
+        self.camera_check.setChecked(prefs.watch_camera)
         self.auto_quarantine_check.setChecked(prefs.auto_quarantine)
         self.heuristics_check.setChecked(prefs.heuristics_enabled)
         self.threshold_spin.setValue(prefs.heuristics_threshold)
@@ -317,6 +326,7 @@ class SettingsView(QWidget):
             scan_scripts=self.scripts_check.isChecked(),
             ransomware_protection=self.ransomware_check.isChecked(),
             watch_network_devices=self.network_watch_check.isChecked(),
+            watch_camera=self.camera_check.isChecked(),
             auto_quarantine=self.auto_quarantine_check.isChecked(),
             notifications=self.notifications_check.isChecked(),
             quiet_mode=self.quiet_check.isChecked(),

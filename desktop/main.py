@@ -70,6 +70,8 @@ from engine.signatures import InvalidSignatureError, Signature, SignatureStore
 from network.devices import DeviceStore
 from network.inspector import NetworkInspector
 from network.models import SEVERITY_LABELS, Severity
+from privacy import devices as privacy_devices
+from privacy import sensitive
 from protection import amsi_registration, browser_hosts
 from protection.amsi_protocol import AmsiAction, AmsiRequest, ProtocolError
 from protection.amsi_server import AmsiServerError
@@ -182,6 +184,11 @@ service_app = typer.Typer(
     help="Servicio de Windows: la protección en tiempo real como SYSTEM.", no_args_is_help=True
 )
 app.add_typer(service_app, name="service")
+privacy_app = typer.Typer(
+    help="Privacidad: quién usa la cámara y el micrófono, y documentos con datos sensibles.",
+    no_args_is_help=True,
+)
+app.add_typer(privacy_app, name="privacy")
 service_quarantine_app = typer.Typer(help="Cuarentena del servicio.", no_args_is_help=True)
 service_app.add_typer(service_quarantine_app, name="quarantine")
 release_app = typer.Typer(
@@ -1414,6 +1421,81 @@ def tools_quiet() -> None:
         f"Estado: {STATE_LABELS[state]}. "
         + ("Los avisos leves se guardarán para después." if busy else "Los avisos se muestran.")
     )
+
+
+# --------------------------------------------------------------------------- privacidad
+
+
+@privacy_app.command("devices")
+def privacy_devices_command(
+    as_json: Annotated[bool, typer.Option("--json", help="Salida en JSON.")] = False,
+) -> None:
+    """Programas que usan o usaron la cámara y el micrófono (código 1 si alguno es sospechoso)."""
+    accesses = privacy_devices.read_access()
+    suspicious = [a for a in accesses if a.suspicious()]
+    if as_json:
+        data = [
+            {
+                "device": a.device,
+                "name": a.name,
+                "path": a.path,
+                "in_use": a.in_use,
+                "last_start": a.last_start.isoformat() if a.last_start else None,
+                "suspicious": a.suspicious(),
+            }
+            for a in accesses
+        ]
+        console.print_json(json.dumps(data, ensure_ascii=False))
+    elif not accesses:
+        console.print("Ningún programa ha usado la cámara ni el micrófono.")
+    else:
+        table = Table()
+        for column in ("Dispositivo", "Programa", "Estado", "Último uso", "Ubicación"):
+            table.add_column(column)
+        for a in accesses:
+            state = "[red]EN USO[/red]" if a.in_use else ("ya no existe" if not a.exists else "")
+            name = escape(a.name) + (" [yellow]⚠ sospechoso[/yellow]" if a.suspicious() else "")
+            when = a.last_start.astimezone().strftime("%d/%m/%Y %H:%M") if a.last_start else "—"
+            table.add_row(a.device_label, name, state, when, escape(a.path or "App de la Tienda"))
+        console.print(table)
+    if suspicious:
+        raise typer.Exit(EXIT_THREATS)
+
+
+@privacy_app.command("scan")
+def privacy_scan(
+    paths: Annotated[
+        list[Path] | None,
+        typer.Argument(
+            help="Carpetas o archivos (por defecto: Documentos, Escritorio, Descargas)."
+        ),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Salida en JSON.")] = False,
+) -> None:
+    """Busca documentos con datos sensibles (los muestra ocultos). Código 1 si encuentra."""
+    targets = [p for p in (paths or sensitive.default_folders()) if p.exists()]
+    with console.status("Buscando datos sensibles…"):
+        findings = sensitive.scan(targets)
+    if as_json:
+        data = [
+            {"path": f.path, "kind": f.kind.value, "count": f.count, "sample": f.sample}
+            for f in findings
+        ]
+        console.print_json(json.dumps(data, ensure_ascii=False))
+    elif not findings:
+        console.print("[green]✔[/green] No se encontraron datos sensibles.")
+    else:
+        table = Table()
+        for column in ("Dato", "Archivo", "Cuántos", "Ejemplo (oculto)"):
+            table.add_column(column)
+        for f in findings:
+            table.add_row(f.label, escape(f.path), str(f.count), escape(f.sample))
+        console.print(table)
+        console.print(
+            "Bórralos si ya no los necesitas ('tools shred') o guárdalos en un lugar cifrado."
+        )
+    if findings:
+        raise typer.Exit(EXIT_THREATS)
 
 
 # --------------------------------------------------------------------------- servicio
